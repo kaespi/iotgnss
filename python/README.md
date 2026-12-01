@@ -44,13 +44,16 @@ python\.venv\Scripts\python.exe python\run_receiver.py `
   --plot-tracking python\tracking_plots
 ```
 
-At each navigation epoch, the 20 ms window is centered on the closest
-input sample to the requested solution time. Code-phase and Doppler
-measurements therefore share that same sample-time reference. Each tracked
-PRN uses 21 sample-spaced code taps and 21 Doppler bins from -50 through
-50 Hz around the EKF prediction. Both discriminators use five-point
-quadratic interpolation and a receiver-code rate adjusted by the measured
-Doppler-to-carrier ratio.
+At each navigation epoch, each PRN independently uses the 20 ms interval
+which starts on the predicted navigation-bit/code edge at or preceding the
+requested solution time. Every code/noise tap gets its own correspondingly
+shifted sample interval, so no tap deliberately spans a bit transition.
+The measured code phase is referred to the centre of that aligned interval
+and projected, with Doppler-adjusted code rate, to the requested navigation
+sample time before the EKF update. Each tracked PRN uses 21 sample-spaced
+code taps and frequency bins around the EKF prediction. Both discriminators
+use five-point quadratic interpolation and a receiver-code rate adjusted by
+the Doppler-to-carrier ratio.
 
 The vector navigation EKF estimates ECEF position, ECEF velocity, receiver
 clock bias and receiver clock drift at 10 Hz by default. A failed PRN
@@ -62,7 +65,8 @@ writes the trajectory and all epochs as a WGS84 GeoJSON FeatureCollection,
 suitable for OpenStreetMap/Leaflet and other GIS tools. `--plot-tracking`
 writes one self-contained HTML file per initially acquired satellite with
 a time slider, forward/backward scrubbing and animated playback of the
-21-by-21 normalized Doppler/code-tap surface.
+absolute Doppler/code-tap surface. Each satellite uses the same z limits
+and color range for all epochs.
 
 ## Test
 

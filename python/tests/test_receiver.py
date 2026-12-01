@@ -7,12 +7,16 @@ from snapshot_receiver.acquisition import acquire
 from snapshot_receiver.codes import gps_l1_ca
 from snapshot_receiver.io import load_samples_sxnsr
 from snapshot_receiver.navigation import parse_rinex_navigation
-from snapshot_receiver.plotting import save_acquisition_plots
+from snapshot_receiver.plotting import save_acquisition_plots, save_tracking_plots
 from snapshot_receiver.receiver import snapshot_receiver
 from snapshot_receiver.tracking import (
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_PERIOD,
+    MAXIMUM_TRACKING_TAP,
+    SatellitePrediction,
+    _bit_aligned_tracking_window,
     _code_samples,
+    _project_measurement_to_sample_time,
     correlate_tracking_window,
     save_tracking_geojson,
     TrackingEpoch,
@@ -142,6 +146,100 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
     assert abs(measurement.code_phase - expected_phase) < 0.1 / sample_rate
 
 
+def test_tracking_correlator_aligns_each_tap_window() -> None:
+    sample_rate = 20_480_000.0
+    intermediate_frequency = 5_499_998.47412109
+    sample_count = 20_000
+    prn = 7
+    predicted_doppler = 1_250.0
+    predicted_code_phase = 0.0004
+    actual_tap = 3.0
+    relative_time = (
+        np.arange(sample_count + 2 * MAXIMUM_TRACKING_TAP)
+        - MAXIMUM_TRACKING_TAP
+        - sample_count // 2
+    ) / sample_rate
+    direct_code = _code_samples(
+        prn,
+        relative_time,
+        np.mod(
+            predicted_code_phase + 1.0 / GPS_CA_CHIP_RATE,
+            GPS_CA_CODE_PERIOD,
+        ),
+        predicted_doppler,
+        sample_rate,
+        actual_tap,
+    )
+    samples = direct_code * np.cos(
+        2.0
+        * np.pi
+        * (intermediate_frequency + predicted_doppler)
+        * relative_time
+    )
+
+    measurement = correlate_tracking_window(
+        samples.astype(np.float32),
+        sample_rate,
+        intermediate_frequency,
+        prn,
+        predicted_code_phase,
+        predicted_doppler,
+        correlation_sample_count=sample_count,
+    )
+
+    expected_phase = (
+        predicted_code_phase
+        + actual_tap
+        * (1.0 + predicted_doppler / 1.57542e9)
+        / sample_rate
+    )
+    assert measurement.valid
+    assert abs(measurement.code_phase - expected_phase) < 0.1 / sample_rate
+
+
+def test_tracking_window_uses_bit_edge_and_projects_code_phase() -> None:
+    sample_rate = 20_480_000.0
+    desired_sample_time = 0.5137
+    desired_tow = 0.0137
+    prediction = SatellitePrediction(
+        pseudorange=0.0,
+        doppler=0.0,
+        code_phase=0.00035,
+        unit_los=np.zeros(3),
+        elevation=np.pi / 4.0,
+    )
+
+    window = _bit_aligned_tracking_window(
+        desired_sample_time,
+        desired_tow,
+        prediction,
+        sample_rate,
+    )
+
+    assert window.first_sample == round(0.5 * sample_rate)
+    assert window.sample_count == round(0.02 * sample_rate)
+    measured = TrackingMeasurement(
+        prn=7,
+        code_phase=window.center_code_phase + 3.0 / sample_rate,
+        doppler=prediction.doppler,
+        cn0=40.0,
+        peak_ratio=20.0,
+        valid=True,
+    )
+    projected = _project_measurement_to_sample_time(
+        measured,
+        prediction,
+        window,
+        desired_sample_time,
+    )
+
+    expected = np.mod(
+        prediction.code_phase + 3.0 / sample_rate,
+        GPS_CA_CODE_PERIOD,
+    )
+    assert np.isclose(projected.code_phase, expected)
+
+
 def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None:
     epochs = tuple(
         TrackingEpoch(
@@ -177,6 +275,58 @@ def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None
     line = document["features"][0]["geometry"]["coordinates"]
     assert len(line) == 2
     assert line[0][0] < line[0][1]
+
+
+def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch) -> None:
+    correlations = [
+        (np.array([1.0, 2.0]), np.array([3.0, 4.0])),
+        (np.array([2.0, 4.0]), np.array([6.0, 8.0])),
+    ]
+    epochs = tuple(
+        TrackingEpoch(
+            sample_time=index * 0.1,
+            tow=391_558.1 + index * 0.1,
+            position=REFERENCE_POSITION,
+            velocity=REFERENCE_VELOCITY,
+            clock_bias=0.0,
+            clock_drift=0.0,
+            measurements=(
+                TrackingMeasurement(
+                    7,
+                    0.0,
+                    0.0,
+                    40.0,
+                    20.0,
+                    True,
+                    np.asarray(code, dtype=np.float32),
+                    np.asarray(doppler, dtype=np.float32),
+                ),
+            ),
+        )
+        for index, (code, doppler) in enumerate(correlations)
+    )
+    tracking = TrackingResult(
+        initial=type("Initial", (), {"ephemerides": [type("Eph", (), {"prn": 7})()]})(),
+        initial_sample_time=0.0,
+        epochs=epochs,
+    )
+    captured = []
+
+    def write_html_stub(figure, filename, **kwargs) -> None:
+        captured.append((figure, filename))
+        Path(filename).write_text("<html>plotly</html>", encoding="utf-8")
+
+    monkeypatch.setattr("snapshot_receiver.plotting.go.Figure.write_html", write_html_stub)
+    save_tracking_plots(tracking, tmp_path)
+
+    figure = captured[0][0]
+    assert np.isclose(figure.data[0].cmin, np.sqrt(1.0 * 3.0))
+    assert np.isclose(figure.data[0].cmax, np.sqrt(8.0 * 4.0))
+    np.testing.assert_allclose(
+        np.asarray(figure.frames[1].data[0].z),
+        np.sqrt(correlations[1][1][:, None] * correlations[1][0][None, :]),
+    )
+    assert figure.layout.scene.zaxis.range == (figure.data[0].cmin, figure.data[0].cmax)
 
 
 def test_acquisition_plot_exports_all_searched_prns(tmp_path: Path, monkeypatch) -> None:

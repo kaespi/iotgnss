@@ -2,7 +2,8 @@ import csv
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from math import ceil
 from pathlib import Path
 
 import numpy as np
@@ -30,10 +31,13 @@ GPS_CA_CODE_LENGTH = 1023
 GPS_CA_CODE_PERIOD = GPS_CA_CODE_LENGTH / GPS_CA_CHIP_RATE
 TRACKING_CORRELATION_DURATION = 0.02
 CODE_TAP_OFFSETS = np.arange(-10, 11, dtype=np.int16)
-DOPPLER_OFFSETS = np.arange(-50.0, 50.1, 5.0, dtype=np.float32)
+DOPPLER_OFFSETS = np.arange(-100.0, 100.1, 5.0, dtype=np.float32)
 NOISE_TAP_OFFSETS = np.array(
     [-512, -256, -128, -64, 64, 128, 256, 512],
     dtype=np.int32,
+)
+MAXIMUM_TRACKING_TAP = int(
+    max(np.max(np.abs(CODE_TAP_OFFSETS)), np.max(np.abs(NOISE_TAP_OFFSETS)))
 )
 
 
@@ -86,6 +90,14 @@ class _EkfState:
     covariance: NDArray[np.float64]
 
 
+@dataclass(frozen=True)
+class _TrackingWindow:
+    first_sample: int
+    sample_count: int
+    center_sample_time: float
+    center_code_phase: float
+
+
 def _interpolate_peak(
     values: NDArray[np.float32],
     coordinates: NDArray[np.float32],
@@ -134,59 +146,97 @@ def correlate_tracking_window(
     predicted_code_phase: float,
     predicted_doppler: float,
     retain_correlations: bool = False,
+    correlation_sample_count: int | None = None,
 ) -> TrackingMeasurement:
-    """Measure code phase and Doppler around a single predicted PRN."""
-    sample_count = samples.size
-    relative_time = (np.arange(sample_count) - sample_count // 2) / sample_rate
+    """Measure code phase and Doppler around a single predicted PRN.
+
+    When ``correlation_sample_count`` is supplied, ``samples`` must contain
+    that many correlation samples plus ``MAXIMUM_TRACKING_TAP`` samples on
+    both sides. Each tap then starts on its own replica edge by using a data
+    window shifted in the opposite direction.
+    """
+    if correlation_sample_count is None:
+        sample_count = samples.size
+        tap_margin = 0
+    else:
+        sample_count = correlation_sample_count
+        tap_margin = MAXIMUM_TRACKING_TAP
+        expected_samples = sample_count + 2 * tap_margin
+        if samples.size != expected_samples:
+            raise ValueError(
+                "extended tracking samples must include the full tap margin"
+            )
+    if sample_count < 2:
+        raise ValueError("tracking correlation needs at least two samples")
+
     satellite_code = gps_l1_ca(prn)[0]
     replica_code_phase = np.mod(
         predicted_code_phase + 1.0 / GPS_CA_CHIP_RATE,
         GPS_CA_CODE_PERIOD,
     )
-    maximum_tap = int(
-        max(
-            np.max(np.abs(CODE_TAP_OFFSETS)),
-            np.max(np.abs(NOISE_TAP_OFFSETS)),
-        )
-    )
-    extended_time = (
-        np.arange(sample_count + 2 * maximum_tap) - maximum_tap - sample_count // 2
+    code_margin = MAXIMUM_TRACKING_TAP
+    code_time = (
+        np.arange(sample_count + 2 * code_margin)
+        - code_margin
+        - sample_count // 2
     ) / sample_rate
     extended_code = _code_samples(
         prn,
-        extended_time,
+        code_time,
         replica_code_phase,
         predicted_doppler,
         sample_rate,
         satellite_code=satellite_code,
     )
 
-    def shifted_code(tap: int) -> NDArray[np.int8]:
-        start = maximum_tap + tap
+    baseband_time = (
+        np.arange(samples.size) - tap_margin - sample_count // 2
+    ) / sample_rate
+    extended_baseband = np.asarray(samples, dtype=np.float32) * np.exp(
+        1j
+        * 2.0
+        * np.pi
+        * baseband_time
+        * (intermediate_frequency + predicted_doppler)
+    ).astype(np.complex64)
+
+    def tap_data(tap: int) -> NDArray[np.complex64]:
+        if tap_margin == 0:
+            return extended_baseband
+        start = tap_margin - tap
+        return extended_baseband[start : start + sample_count]
+
+    def tap_code(tap: int) -> NDArray[np.int8]:
+        start = code_margin if tap_margin > 0 else code_margin + tap
         return extended_code[start : start + sample_count]
 
-    baseband = np.asarray(samples, dtype=np.float32) * np.exp(
-        1j * 2.0 * np.pi * relative_time * (intermediate_frequency + predicted_doppler)
-    ).astype(np.complex64)
+    prompt_data = tap_data(0)
+    prompt_code = tap_code(0)
+    relative_time = (
+        np.arange(sample_count, dtype=np.float64) - sample_count // 2
+    ) / sample_rate
     doppler_phase_rate = 1j * 2.0 * np.pi * relative_time
 
     code_correlation = np.empty(CODE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(CODE_TAP_OFFSETS):
-        code_correlation[index] = abs(np.dot(baseband, shifted_code(int(tap))))
+        code_correlation[index] = abs(
+            np.dot(tap_data(int(tap)), tap_code(int(tap)))
+        )
 
     doppler_correlation = np.empty(DOPPLER_OFFSETS.size, dtype=np.float32)
-    prompt_code = shifted_code(0)
     for index, offset in enumerate(DOPPLER_OFFSETS):
         frequency_mixer = np.exp(
             float(offset) * doppler_phase_rate
         ).astype(np.complex64)
         doppler_correlation[index] = abs(
-            np.dot(baseband * frequency_mixer, prompt_code)
+            np.dot(prompt_data * frequency_mixer, prompt_code)
         )
 
     noise_correlation = np.empty(NOISE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(NOISE_TAP_OFFSETS):
-        noise_correlation[index] = abs(np.dot(baseband, shifted_code(int(tap))))
+        noise_correlation[index] = abs(
+            np.dot(tap_data(int(tap)), tap_code(int(tap)))
+        )
     post_correlation_sigma = float(
         np.median(noise_correlation) / np.sqrt(2.0 * np.log(2.0))
     )
@@ -417,6 +467,51 @@ def _sample_count(filename: str | Path) -> int:
     return int(size * 4)
 
 
+def _bit_aligned_tracking_window(
+    desired_sample_time: float,
+    desired_tow: float,
+    prediction: SatellitePrediction,
+    sample_rate: float,
+) -> _TrackingWindow:
+    code_time_scale = 1.0 + prediction.doppler / GPS_L1_FREQUENCY
+    transmit_time = desired_tow - prediction.pseudorange / SPEED_OF_LIGHT
+    bit_phase = np.mod(transmit_time, TRACKING_CORRELATION_DURATION)
+    edge_time = desired_sample_time - bit_phase / code_time_scale
+    next_edge_time = edge_time + TRACKING_CORRELATION_DURATION / code_time_scale
+    first_sample = ceil(edge_time * sample_rate - 1.0e-9)
+    stop_sample = ceil(next_edge_time * sample_rate - 1.0e-9)
+    sample_count = stop_sample - first_sample
+    if sample_count < 2:
+        raise ValueError("sample rate is too low for 20 ms tracking correlation")
+    center_sample_time = (first_sample + sample_count // 2) / sample_rate
+    center_code_phase = np.mod(
+        prediction.code_phase
+        + (center_sample_time - desired_sample_time) * code_time_scale,
+        GPS_CA_CODE_PERIOD,
+    )
+    return _TrackingWindow(
+        first_sample=first_sample,
+        sample_count=sample_count,
+        center_sample_time=center_sample_time,
+        center_code_phase=float(center_code_phase),
+    )
+
+
+def _project_measurement_to_sample_time(
+    measurement: TrackingMeasurement,
+    prediction: SatellitePrediction,
+    window: _TrackingWindow,
+    sample_time: float,
+) -> TrackingMeasurement:
+    code_time_scale = 1.0 + prediction.doppler / GPS_L1_FREQUENCY
+    projected_code_phase = np.mod(
+        measurement.code_phase
+        + (sample_time - window.center_sample_time) * code_time_scale,
+        GPS_CA_CODE_PERIOD,
+    )
+    return replace(measurement, code_phase=float(projected_code_phase))
+
+
 def track_receiver(
     filename: str | Path,
     sample_rate: float,
@@ -441,8 +536,10 @@ def track_receiver(
     if duration == 0.0:
         return TrackingResult(initial, initial_sample_time, ())
 
-    correlation_samples = int(round(sample_rate * TRACKING_CORRELATION_DURATION))
-    if correlation_samples < 2:
+    minimum_correlation_samples = int(
+        round(sample_rate * TRACKING_CORRELATION_DURATION)
+    )
+    if minimum_correlation_samples < 2:
         raise ValueError("sample rate is too low for 20 ms tracking correlation")
     available_samples = _sample_count(filename)
     state = _EkfState(
@@ -466,7 +563,6 @@ def track_receiver(
             ]
         ),
     )
-    half_window = correlation_samples // 2
     epoch_count = int(np.floor(duration / update_interval))
     epochs: list[TrackingEpoch] = []
     previous_tow = initial.tow
@@ -481,19 +577,9 @@ def track_receiver(
 
             desired_sample_time = initial_sample_time + epoch_index * update_interval
             center_sample = int(round(desired_sample_time * sample_rate))
-            window_start = center_sample - half_window
-            window_end = window_start + correlation_samples
-            if window_start < 0 or window_end > available_samples:
-                raise ValueError(
-                    "tracking duration exceeds the available samples file range"
-                )
-
             sample_time = center_sample / sample_rate
             tow = initial.tow + sample_time - initial_sample_time
             _propagate_ekf(state, tow - previous_tow)
-            samples = load_samples_sxnsr_at_sample(
-                filename, window_start, correlation_samples
-            )
             predictions = [
                 _predict_satellite(
                     state.value,
@@ -506,20 +592,73 @@ def track_receiver(
                 )
                 for ephemeris in initial.ephemerides
             ]
+            windows = [
+                _bit_aligned_tracking_window(
+                    sample_time,
+                    tow,
+                    prediction,
+                    sample_rate,
+                )
+                for prediction in predictions
+            ]
+            buffer_starts = [
+                window.first_sample - MAXIMUM_TRACKING_TAP
+                for window in windows
+            ]
+            buffer_ends = [
+                (
+                    window.first_sample
+                    + window.sample_count
+                    + MAXIMUM_TRACKING_TAP
+                )
+                for window in windows
+            ]
+            epoch_buffer_start = min(buffer_starts)
+            epoch_buffer_end = max(buffer_ends)
+            if epoch_buffer_start < 0 or epoch_buffer_end > available_samples:
+                raise ValueError(
+                    "tracking duration exceeds the available samples file range"
+                )
+            epoch_samples = load_samples_sxnsr_at_sample(
+                filename,
+                epoch_buffer_start,
+                epoch_buffer_end - epoch_buffer_start,
+            )
             futures = [
                 executor.submit(
                     correlate_tracking_window,
-                    samples,
+                    epoch_samples[
+                        buffer_start
+                        - epoch_buffer_start : buffer_end
+                        - epoch_buffer_start
+                    ],
                     sample_rate,
                     intermediate_frequency,
                     ephemeris.prn,
-                    prediction.code_phase,
+                    window.center_code_phase,
                     prediction.doppler,
                     retain_correlations,
+                    window.sample_count,
                 )
-                for ephemeris, prediction in zip(initial.ephemerides, predictions)
+                for ephemeris, prediction, window, buffer_start, buffer_end in zip(
+                    initial.ephemerides,
+                    predictions,
+                    windows,
+                    buffer_starts,
+                    buffer_ends,
+                )
             ]
-            measurements = [future.result() for future in futures]
+            measurements = [
+                _project_measurement_to_sample_time(
+                    future.result(),
+                    prediction,
+                    window,
+                    sample_time,
+                )
+                for future, prediction, window in zip(
+                    futures, predictions, windows
+                )
+            ]
             valid_predictions = [
                 prediction
                 for prediction, measurement in zip(predictions, measurements)

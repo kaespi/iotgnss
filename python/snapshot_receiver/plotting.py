@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 import plotly.graph_objects as go
 
 from .acquisition import Acquisition
@@ -113,19 +114,24 @@ def save_tracking_plots(
     destination.mkdir(parents=True, exist_ok=True)
     saved: list[Path] = []
     for channel_index, prn in enumerate(tracking.prns):
-        frames: list[go.Frame] = []
-        for epoch_index, epoch in enumerate(tracking.epochs):
+        surfaces: list[NDArray[np.float32]] = []
+        for epoch in tracking.epochs:
             measurement = epoch.measurements[channel_index]
             code = measurement.code_correlation
             doppler = measurement.doppler_correlation
             assert code is not None and doppler is not None
-            code_profile = code / max(float(code.max()), np.finfo(float).eps)
-            doppler_profile = doppler / max(
-                float(doppler.max()), np.finfo(float).eps
+            surfaces.append(
+                np.sqrt(
+                    doppler[:, None] * code[None, :],
+                    dtype=np.float64,
+                ).astype(np.float32)
             )
-            surface = np.sqrt(
-                doppler_profile[:, None] * code_profile[None, :]
-            )
+        z_min = float(min(np.min(surface) for surface in surfaces))
+        z_max = float(max(np.max(surface) for surface in surfaces))
+
+        frames: list[go.Frame] = []
+        for epoch_index, epoch in enumerate(tracking.epochs):
+            surface = surfaces[epoch_index]
             frames.append(
                 go.Frame(
                     name=str(epoch_index),
@@ -134,8 +140,11 @@ def save_tracking_plots(
                             x=CODE_TAP_OFFSETS,
                             y=DOPPLER_OFFSETS,
                             z=surface,
+                            cmin=z_min,
+                            cmax=z_max,
+                            cauto=False,
                             colorscale="Viridis",
-                            colorbar={"title": "Normalized correlation"},
+                            colorbar={"title": "Absolute correlation"},
                         )
                     ],
                 )
@@ -156,7 +165,8 @@ def save_tracking_plots(
             scene={
                 "xaxis_title": "Code tap offset [input samples]",
                 "yaxis_title": "Doppler offset [Hz]",
-                "zaxis_title": "Normalized marginal correlation",
+                "zaxis_title": "Absolute correlation",
+                "zaxis": {"range": [z_min, z_max]},
             },
             sliders=[
                 {
