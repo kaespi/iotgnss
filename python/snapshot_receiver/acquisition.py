@@ -100,10 +100,12 @@ def acquire(
 
     codes_fft = np.conjugate(np.fft.fft(gps_l1_ca().astype(COMPLEX), axis=1))
     time = np.arange(low_rate.size, dtype=REAL) / chip_rate
-    best_ratio = np.zeros(32, dtype=REAL)
+    best_magnitude = np.zeros(32, dtype=np.float64)
+    best_peak_power = np.zeros(32, dtype=np.float64)
+    noise_power = np.zeros(32, dtype=np.float64)
+    noise_samples = 0
     best_doppler = np.zeros(32, dtype=REAL)
     best_phase = np.zeros(32, dtype=REAL)
-    sigma: float | None = None
     correlation_search = (
         np.empty((doppler_bins.size, 32, code_length), dtype=REAL)
         if retain_correlations
@@ -128,27 +130,41 @@ def acquire(
         )
         if correlation_search is not None:
             correlation_search[start : start + batch.size] = correlations
-        if sigma is None:
-            sigma = float(np.median(correlations[0]) / np.sqrt(2.0 * np.log(2.0)))
-        threshold = sigma * np.sqrt(-2.0 * np.log(1.0e-8))
 
         peaks = correlations.max(axis=2)
         peak_indices = correlations.argmax(axis=2)
+        noise_power += np.square(correlations, dtype=np.float64).sum(axis=(0, 2))
+        noise_samples += batch.size * code_length
         for bin_index in range(batch.size):
-            for satellite in np.flatnonzero(peaks[bin_index] > threshold):
+            for satellite in range(32):
                 magnitude, location = _interpolate_max3(
                     correlations[bin_index, satellite], peak_indices[bin_index, satellite]
                 )
-                ratio = magnitude / sigma
-                if ratio > best_ratio[satellite]:
-                    best_ratio[satellite] = ratio
+                if magnitude > best_magnitude[satellite]:
+                    best_magnitude[satellite] = magnitude
+                    best_peak_power[satellite] = peaks[bin_index, satellite] ** 2
                     best_phase[satellite] = location
                     best_doppler[satellite] = batch[bin_index]
 
-    hits = np.flatnonzero(best_ratio > 0.0)
+    # Rayleigh magnitudes have E[|x|^2] = 2*sigma^2; exclude the winning peak.
+    satellite_sigma = np.sqrt(
+        (noise_power - best_peak_power) / (2.0 * (noise_samples - 1))
+    )
+    peak_ratios = np.divide(
+        best_magnitude,
+        satellite_sigma,
+        out=np.zeros_like(best_magnitude),
+        where=satellite_sigma > 0.0,
+    )
+    search_size = doppler_bins.size * code_length
+    # Correct the false-alarm probability for every Doppler/code hypothesis.
+    false_alarm_probability = 1.0e-5
+    log_no_hit = np.log1p(-false_alarm_probability) / search_size
+    detection_threshold = np.sqrt(-2.0 * np.log(-np.expm1(log_no_hit)))
+    hits = np.flatnonzero(peak_ratios > detection_threshold)
     code_phase = code_length / chip_rate - best_phase[hits] / chip_rate
     ambiguity = np.full(hits.size, code_length / chip_rate, dtype=REAL)
-    cn0 = 10.0 * np.log10((best_ratio[hits] ** 2) / (2.0 * duration))
+    cn0 = 10.0 * np.log10((peak_ratios[hits] ** 2) / (2.0 * duration))
     return Acquisition(
         prn=(hits + 1).astype(np.int16),
         code_phase=code_phase.astype(REAL),

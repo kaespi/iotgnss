@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 
+from snapshot_receiver.acquisition import acquire
 from snapshot_receiver.codes import gps_l1_ca
 from snapshot_receiver.io import load_samples_sxnsr
 from snapshot_receiver.navigation import parse_rinex_navigation
@@ -70,6 +71,17 @@ def test_flight_recording_position_and_velocity() -> None:
     assert abs(tow - 391_558.1) < 1.0
     assert np.linalg.norm(position - REFERENCE_POSITION) < 500.0
     assert np.linalg.norm(velocity - REFERENCE_VELOCITY) < 10.0
+
+
+def test_flight_recording_acquisition_rejects_noise_peaks() -> None:
+    samples = load_samples_sxnsr(STREAM, 20_480_000.0, 0.01)
+
+    acquisition = acquire(samples, 20_480_000.0, 5_499_998.47412109)
+
+    np.testing.assert_array_equal(
+        acquisition.prn,
+        [1, 4, 11, 13, 17, 20, 23, 31, 32],
+    )
 
 
 def test_acquisition_plot_exports_all_searched_prns(tmp_path: Path, monkeypatch) -> None:
