@@ -27,6 +27,12 @@ def main() -> None:
     parser.add_argument("--nav", type=Path, default=DEFAULT_NAV)
     parser.add_argument("--sample-rate", type=float, default=20_480_000.0)
     parser.add_argument("--intermediate-frequency", type=float, default=5_499_998.47412109)
+    parser.add_argument(
+        "--offset",
+        type=float,
+        default=0.0,
+        help="offset into the samples file in seconds",
+    )
     parser.add_argument("--duration", type=float, help="snapshot duration in seconds")
     parser.add_argument("--tow", type=float, default=391_558.1)
     parser.add_argument(
@@ -43,12 +49,17 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    samples = load_samples_sxnsr(args.samples, args.sample_rate, args.duration)
+    samples = load_samples_sxnsr(
+        args.samples,
+        args.sample_rate,
+        args.duration,
+        offset=args.offset,
+    )
     tow, position, velocity, acquisition = snapshot_receiver(
         samples,
         args.sample_rate,
         args.intermediate_frequency,
-        args.tow,
+        args.tow + args.offset,
         args.initial_ecef,
         args.nav,
         retain_correlations=args.plot_acquisition is not None,

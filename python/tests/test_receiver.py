@@ -22,6 +22,20 @@ def test_two_bit_unpacking() -> None:
     np.testing.assert_array_equal(samples, [1.0, -2.0, 1.0, 1.0])
 
 
+def test_two_bit_unpacking_with_offset(tmp_path: Path) -> None:
+    stream = tmp_path / "offset.stream"
+    stream.write_bytes(bytes([0b11100100, 0b00011011]))
+
+    samples = load_samples_sxnsr(
+        stream,
+        sample_rate=4.0,
+        duration=0.75,
+        offset=0.5,
+    )
+
+    np.testing.assert_array_equal(samples, [-2.0, -1.0, -1.0])
+
+
 def test_gps_ca_matches_repository_reference() -> None:
     expected = np.fromiter(
         (1 if bit == "1" else -1 for bit in (ROOT / "src" / "codes" / "gps_l1_ca_codes.txt").read_text().splitlines()[0]),
