@@ -48,3 +48,10 @@ _deps
 # Matlab temporary files
 *.asv
 
+# Python
+python/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.html
+
