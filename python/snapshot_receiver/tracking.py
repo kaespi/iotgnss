@@ -166,12 +166,9 @@ def correlate_tracking_window(
         return extended_code[start : start + sample_count]
 
     baseband = np.asarray(samples, dtype=np.float32) * np.exp(
-        1j
-        * 2.0
-        * np.pi
-        * (intermediate_frequency + predicted_doppler)
-        * relative_time
+        1j * 2.0 * np.pi * relative_time * (intermediate_frequency + predicted_doppler)
     ).astype(np.complex64)
+    doppler_phase_rate = 1j * 2.0 * np.pi * relative_time
 
     code_correlation = np.empty(CODE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(CODE_TAP_OFFSETS):
@@ -181,7 +178,7 @@ def correlate_tracking_window(
     prompt_code = shifted_code(0)
     for index, offset in enumerate(DOPPLER_OFFSETS):
         frequency_mixer = np.exp(
-            1j * 2.0 * np.pi * float(offset) * relative_time
+            float(offset) * doppler_phase_rate
         ).astype(np.complex64)
         doppler_correlation[index] = abs(
             np.dot(baseband * frequency_mixer, prompt_code)
