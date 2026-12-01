@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,16 @@ from snapshot_receiver.io import load_samples_sxnsr
 from snapshot_receiver.navigation import parse_rinex_navigation
 from snapshot_receiver.plotting import save_acquisition_plots
 from snapshot_receiver.receiver import snapshot_receiver
+from snapshot_receiver.tracking import (
+    GPS_CA_CHIP_RATE,
+    GPS_CA_CODE_PERIOD,
+    _code_samples,
+    correlate_tracking_window,
+    save_tracking_geojson,
+    TrackingEpoch,
+    TrackingMeasurement,
+    TrackingResult,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,6 +93,90 @@ def test_flight_recording_acquisition_rejects_noise_peaks() -> None:
         acquisition.prn,
         [1, 4, 11, 13, 17, 20, 23, 31, 32],
     )
+
+
+def test_tracking_correlator_interpolates_sample_tap() -> None:
+    sample_rate = 20_480_000.0
+    intermediate_frequency = 5_499_998.47412109
+    sample_count = 20_000
+    prn = 7
+    predicted_doppler = 1_250.0
+    predicted_code_phase = 0.0004
+    actual_tap = 3.0
+    relative_time = (np.arange(sample_count) - sample_count // 2) / sample_rate
+    direct_code = _code_samples(
+        prn,
+        relative_time,
+        np.mod(
+            predicted_code_phase + 1.0 / GPS_CA_CHIP_RATE,
+            GPS_CA_CODE_PERIOD,
+        ),
+        predicted_doppler,
+        sample_rate,
+        actual_tap,
+    )
+    samples = direct_code * np.cos(
+        2.0
+        * np.pi
+        * (intermediate_frequency + predicted_doppler)
+        * np.arange(sample_count)
+        / sample_rate
+    )
+
+    measurement = correlate_tracking_window(
+        samples.astype(np.float32),
+        sample_rate,
+        intermediate_frequency,
+        prn,
+        predicted_code_phase,
+        predicted_doppler,
+    )
+
+    expected_phase = (
+        predicted_code_phase
+        + actual_tap
+        * (1.0 + predicted_doppler / 1.57542e9)
+        / sample_rate
+    )
+    assert measurement.valid
+    assert abs(measurement.code_phase - expected_phase) < 0.1 / sample_rate
+
+
+def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None:
+    epochs = tuple(
+        TrackingEpoch(
+            sample_time=index * 0.1,
+            tow=391_558.1 + index * 0.1,
+            position=np.array([3_839_479.7 + index, 721_777.3, 5_025_349.9]),
+            velocity=np.array([10.0, -20.0, 5.0]),
+            clock_bias=30.0,
+            clock_drift=1.0,
+            measurements=(
+                TrackingMeasurement(1, 0.0, 0.0, 40.0, 20.0, True),
+                TrackingMeasurement(2, 0.0, 0.0, 0.0, 1.0, False),
+            ),
+        )
+        for index in range(2)
+    )
+    tracking = TrackingResult(
+        initial=None,  # type: ignore[arg-type]
+        initial_sample_time=0.0,
+        epochs=epochs,
+    )
+
+    output = save_tracking_geojson(tracking, tmp_path / "trajectory.geojson")
+    document = json.loads(output.read_text(encoding="utf-8"))
+
+    assert document["type"] == "FeatureCollection"
+    assert [feature["geometry"]["type"] for feature in document["features"]] == [
+        "LineString",
+        "Point",
+        "Point",
+    ]
+    assert document["features"][1]["properties"]["valid_prns"] == [1]
+    line = document["features"][0]["geometry"]["coordinates"]
+    assert len(line) == 2
+    assert line[0][0] < line[0][1]
 
 
 def test_acquisition_plot_exports_all_searched_prns(tmp_path: Path, monkeypatch) -> None:

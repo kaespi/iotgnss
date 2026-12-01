@@ -28,6 +28,42 @@ python\.venv\Scripts\python.exe python\run_receiver.py --plot-acquisition python
 
 The HTML files can be rotated, zoomed, and inspected directly in a browser.
 
+## Vector tracking
+
+The receiver can continue from the initial acquisition/PVT fix with a
+20 ms coherent vector-tracking correlator:
+
+```powershell
+python\.venv\Scripts\python.exe python\run_receiver.py `
+  --samples data\sxnsr_20120126-134628_Band0.stream `
+  --duration 0.02 `
+  --tracking-duration 100 `
+  --update-interval 0.1 `
+  --tracking-output python\tracking_solutions.csv `
+  --tracking-geojson python\tracking_trajectory.geojson `
+  --plot-tracking python\tracking_plots
+```
+
+At each navigation epoch, the 20 ms window is centered on the closest
+input sample to the requested solution time. Code-phase and Doppler
+measurements therefore share that same sample-time reference. Each tracked
+PRN uses 21 sample-spaced code taps and 21 Doppler bins from -50 through
+50 Hz around the EKF prediction. Both discriminators use five-point
+quadratic interpolation and a receiver-code rate adjusted by the measured
+Doppler-to-carrier ratio.
+
+The vector navigation EKF estimates ECEF position, ECEF velocity, receiver
+clock bias and receiver clock drift at 10 Hz by default. A failed PRN
+correlation is omitted from that epoch while its state continues to be
+predicted. `--update-interval` changes the navigation rate.
+
+`--tracking-output` writes every state update as CSV. `--tracking-geojson`
+writes the trajectory and all epochs as a WGS84 GeoJSON FeatureCollection,
+suitable for OpenStreetMap/Leaflet and other GIS tools. `--plot-tracking`
+writes one self-contained HTML file per initially acquired satellite with
+a time slider, forward/backward scrubbing and animated playback of the
+21-by-21 normalized Doppler/code-tap surface.
+
 ## Test
 
 ```powershell

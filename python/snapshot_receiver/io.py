@@ -18,14 +18,32 @@ def load_samples_sxnsr(
     if not np.isfinite(offset) or offset < 0:
         raise ValueError("offset must be a finite, non-negative value")
 
-    sample_offset = int(sample_rate * offset)
-    byte_offset, offset_in_byte = divmod(sample_offset, 4)
     samples_requested = (
         int(np.ceil(sample_rate * duration)) if duration is not None else None
     )
+    return load_samples_sxnsr_at_sample(
+        path,
+        int(sample_rate * offset),
+        samples_requested,
+    )
+
+
+def load_samples_sxnsr_at_sample(
+    filename: str | Path,
+    sample_offset: int,
+    sample_count: int | None = None,
+) -> NDArray[np.float32]:
+    """Load an exact sample range from an IfEN SX-NSR stream."""
+    if sample_offset < 0:
+        raise ValueError("sample offset must be non-negative")
+    if sample_count is not None and sample_count < 0:
+        raise ValueError("sample count must be non-negative")
+
+    path = Path(filename)
+    byte_offset, offset_in_byte = divmod(sample_offset, 4)
     bytes_requested = (
-        int(np.ceil((offset_in_byte + samples_requested) / 4))
-        if samples_requested is not None
+        int(np.ceil((offset_in_byte + sample_count) / 4))
+        if sample_count is not None
         else -1
     )
     packed = np.fromfile(
@@ -40,4 +58,4 @@ def load_samples_sxnsr(
     shifts = np.arange(4, dtype=np.uint8) * np.uint8(2)
     sample_indices = ((packed[:, None] >> shifts[None, :]) & np.uint8(3)).reshape(-1)
     samples = _BIT2_VALUES[sample_indices][offset_in_byte:]
-    return samples if samples_requested is None else samples[:samples_requested]
+    return samples if sample_count is None else samples[:sample_count]

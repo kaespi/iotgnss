@@ -4,6 +4,7 @@ import numpy as np
 import plotly.graph_objects as go
 
 from .acquisition import Acquisition
+from .tracking import CODE_TAP_OFFSETS, DOPPLER_OFFSETS, TrackingResult
 
 
 def save_acquisition_plots(
@@ -83,6 +84,119 @@ def save_acquisition_plots(
             margin={"l": 0, "r": 0, "b": 0, "t": 50},
         )
         filename = destination / f"prn_{prn:02d}_acquisition.html"
+        figure.write_html(
+            filename,
+            include_plotlyjs=True,
+            full_html=True,
+            config={"responsive": True},
+        )
+        saved.append(filename)
+    return saved
+
+
+def save_tracking_plots(
+    tracking: TrackingResult,
+    output_directory: str | Path,
+) -> list[Path]:
+    """Save a slider-driven correlation surface for every tracked PRN."""
+    if not tracking.epochs:
+        raise ValueError("No tracking epochs are available")
+    if any(
+        measurement.code_correlation is None
+        or measurement.doppler_correlation is None
+        for epoch in tracking.epochs
+        for measurement in epoch.measurements
+    ):
+        raise ValueError("Tracking correlation data is unavailable")
+
+    destination = Path(output_directory)
+    destination.mkdir(parents=True, exist_ok=True)
+    saved: list[Path] = []
+    for channel_index, prn in enumerate(tracking.prns):
+        frames: list[go.Frame] = []
+        for epoch_index, epoch in enumerate(tracking.epochs):
+            measurement = epoch.measurements[channel_index]
+            code = measurement.code_correlation
+            doppler = measurement.doppler_correlation
+            assert code is not None and doppler is not None
+            code_profile = code / max(float(code.max()), np.finfo(float).eps)
+            doppler_profile = doppler / max(
+                float(doppler.max()), np.finfo(float).eps
+            )
+            surface = np.sqrt(
+                doppler_profile[:, None] * code_profile[None, :]
+            )
+            frames.append(
+                go.Frame(
+                    name=str(epoch_index),
+                    data=[
+                        go.Surface(
+                            x=CODE_TAP_OFFSETS,
+                            y=DOPPLER_OFFSETS,
+                            z=surface,
+                            colorscale="Viridis",
+                            colorbar={"title": "Normalized correlation"},
+                        )
+                    ],
+                )
+            )
+
+        first = frames[0]
+        figure = go.Figure(data=first.data, frames=frames)
+        steps = [
+            {
+                "args": [[frame.name], {"mode": "immediate", "frame": {"duration": 0}}],
+                "label": f"{epoch.tow:.3f}",
+                "method": "animate",
+            }
+            for frame, epoch in zip(frames, tracking.epochs)
+        ]
+        figure.update_layout(
+            title=f"GPS PRN {int(prn)} vector tracking",
+            scene={
+                "xaxis_title": "Code tap offset [input samples]",
+                "yaxis_title": "Doppler offset [Hz]",
+                "zaxis_title": "Normalized marginal correlation",
+            },
+            sliders=[
+                {
+                    "active": 0,
+                    "currentvalue": {"prefix": "TOW [s]: "},
+                    "steps": steps,
+                }
+            ],
+            updatemenus=[
+                {
+                    "type": "buttons",
+                    "buttons": [
+                        {
+                            "args": [
+                                None,
+                                {
+                                    "frame": {"duration": 150, "redraw": True},
+                                    "fromcurrent": True,
+                                },
+                            ],
+                            "label": "Play",
+                            "method": "animate",
+                        },
+                        {
+                            "args": [
+                                [None],
+                                {
+                                    "frame": {"duration": 0, "redraw": True},
+                                    "mode": "immediate",
+                                },
+                            ],
+                            "label": "Pause",
+                            "method": "animate",
+                        },
+                    ],
+                }
+            ],
+            margin={"l": 0, "r": 0, "b": 0, "t": 50},
+        )
+        filename = destination / f"prn_{int(prn):02d}_tracking.html"
         figure.write_html(
             filename,
             include_plotlyjs=True,

@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -5,12 +6,27 @@ from numpy.typing import NDArray
 
 from .acquisition import Acquisition, acquire
 from .navigation import (
+    Ephemeris,
     SPEED_OF_LIGHT,
     coarse_pvt,
     earth_rotation_compensation,
     parse_rinex_navigation,
     satellite_position,
 )
+
+
+@dataclass(frozen=True)
+class InitialReceiverSolution:
+    tow: float
+    position: NDArray[np.float64]
+    velocity: NDArray[np.float64]
+    clock_bias: float
+    clock_drift: float
+    acquisition: Acquisition
+    ephemerides: list[Ephemeris]
+    alpha: NDArray[np.float64]
+    beta: NDArray[np.float64]
+    day_of_year: int
 
 
 def _consistent_measurement_score(
@@ -120,7 +136,7 @@ def _robust_coarse_pvt(
     return result
 
 
-def snapshot_receiver(
+def initialize_receiver(
     samples: NDArray[np.float32 | np.float64],
     sample_rate: float,
     intermediate_frequency: float,
@@ -128,7 +144,8 @@ def snapshot_receiver(
     initial_position: NDArray[np.float64],
     rinex_navigation: str | Path,
     retain_correlations: bool = False,
-) -> tuple[float, NDArray[np.float64], NDArray[np.float64], Acquisition]:
+) -> InitialReceiverSolution:
+    """Acquire satellites and produce the state used to seed vector tracking."""
     acquisition = acquire(
         samples,
         sample_rate,
@@ -148,7 +165,7 @@ def snapshot_receiver(
 
     selected_prns = np.array([entry.prn for entry in all_ephemerides], dtype=np.int16)
     positions = np.searchsorted(acquisition.prn, selected_prns)
-    result_tow, position, _, velocity, _ = _robust_coarse_pvt(
+    result_tow, position, clock_bias, velocity, clock_drift = _robust_coarse_pvt(
         tow,
         initial_position,
         all_ephemerides,
@@ -160,4 +177,41 @@ def snapshot_receiver(
         beta,
         day_of_year,
     )
-    return result_tow, position, velocity, acquisition
+    return InitialReceiverSolution(
+        tow=result_tow,
+        position=position,
+        velocity=velocity,
+        clock_bias=clock_bias,
+        clock_drift=clock_drift,
+        acquisition=acquisition,
+        ephemerides=all_ephemerides,
+        alpha=alpha,
+        beta=beta,
+        day_of_year=day_of_year,
+    )
+
+
+def snapshot_receiver(
+    samples: NDArray[np.float32 | np.float64],
+    sample_rate: float,
+    intermediate_frequency: float,
+    tow: float,
+    initial_position: NDArray[np.float64],
+    rinex_navigation: str | Path,
+    retain_correlations: bool = False,
+) -> tuple[float, NDArray[np.float64], NDArray[np.float64], Acquisition]:
+    solution = initialize_receiver(
+        samples,
+        sample_rate,
+        intermediate_frequency,
+        tow,
+        initial_position,
+        rinex_navigation,
+        retain_correlations,
+    )
+    return (
+        solution.tow,
+        solution.position,
+        solution.velocity,
+        solution.acquisition,
+    )
