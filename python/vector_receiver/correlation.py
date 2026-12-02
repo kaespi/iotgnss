@@ -102,7 +102,7 @@ def correlate_tracking_window(
         sample_rate,
         satellite_code=satellite_code,
         doppler_rate=predicted_doppler_rate,
-    )
+    ).astype(np.complex64)
 
     baseband_time = (
         np.arange(sample_count, dtype=np.float64) - sample_count // 2
@@ -121,25 +121,30 @@ def correlate_tracking_window(
         )
     ).astype(np.complex64)
 
-    def tap_code(tap: int) -> NDArray[np.int8]:
+    def tap_code(tap: int) -> NDArray[np.complex64]:
         start = code_margin + tap
         return extended_code[start : start + sample_count]
 
     prompt_data = extended_baseband
     prompt_code = tap_code(0)
-    relative_time = (
-        np.arange(sample_count, dtype=np.float64) - sample_count // 2
-    ) / sample_rate
-    doppler_phase_rate = 1j * 2.0 * np.pi * relative_time
+    doppler_phase_rate = 1j * 2.0 * np.pi * baseband_time
 
     code_correlation = np.empty(CODE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(CODE_TAP_OFFSETS):
         code_correlation[index] = abs(np.dot(prompt_data, tap_code(int(tap))))
 
     doppler_correlation = np.empty(DOPPLER_OFFSETS.size, dtype=np.float32)
-    for index, offset in enumerate(DOPPLER_OFFSETS):
-        mixer = np.exp(float(offset) * doppler_phase_rate).astype(np.complex64)
-        doppler_correlation[index] = abs(np.dot(prompt_data * mixer, prompt_code))
+    despread = prompt_data * prompt_code
+    mixer = np.exp(
+        float(DOPPLER_OFFSETS[0]) * doppler_phase_rate
+    ).astype(np.complex64)
+    mixer_step = np.exp(
+        float(DOPPLER_OFFSETS[1] - DOPPLER_OFFSETS[0]) * doppler_phase_rate
+    ).astype(np.complex64)
+    doppler_correlation[0] = abs(np.dot(despread, mixer))
+    for index in range(1, DOPPLER_OFFSETS.size):
+        mixer *= mixer_step
+        doppler_correlation[index] = abs(np.dot(despread, mixer))
 
     noise_correlation = np.empty(NOISE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(NOISE_TAP_OFFSETS):

@@ -4,10 +4,12 @@ from pathlib import Path
 from typing import cast
 
 import numpy as np
+import pytest
 
 from vector_receiver.acquisition import acquire
 from vector_receiver.codes import gps_l1_ca
 from vector_receiver.constants import (
+    DOPPLER_OFFSETS,
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_PERIOD,
 )
@@ -242,6 +244,73 @@ def test_tracking_code_samples_include_doppler_rate() -> None:
     )
     expected_indices = np.mod(np.floor(chip_phase), 1023).astype(np.int32)
     np.testing.assert_array_equal(samples, gps_l1_ca(prn)[0][expected_indices])
+
+
+@pytest.mark.parametrize("residual_doppler", [-87.0, 37.0])
+def test_tracking_doppler_grid_matches_direct_mixing(
+    residual_doppler: float,
+) -> None:
+    sample_rate = 20_480_000.0
+    sample_count = round(0.02 * sample_rate)
+    intermediate_frequency = 5_499_998.47412109
+    predicted_doppler = 1_250.0
+    predicted_doppler_rate = 100_000.0
+    predicted_tow = 0.0004
+    relative_time = (
+        np.arange(sample_count, dtype=np.float64) - sample_count // 2
+    ) / sample_rate
+    prompt_code = _code_samples(
+        7,
+        relative_time,
+        predicted_tow + 1.0 / GPS_CA_CHIP_RATE,
+        predicted_doppler,
+        sample_rate,
+        doppler_rate=predicted_doppler_rate,
+    )
+    predicted_phase = 2.0 * np.pi * (
+        relative_time * (intermediate_frequency + predicted_doppler)
+        + 0.5 * relative_time**2 * predicted_doppler_rate
+    )
+    samples = (
+        prompt_code
+        * np.cos(predicted_phase + 2.0 * np.pi * residual_doppler * relative_time)
+    ).astype(np.float32)
+    measurement = correlate_tracking_window(
+        samples,
+        sample_rate,
+        intermediate_frequency,
+        7,
+        predicted_tow,
+        predicted_doppler,
+        retain_correlations=True,
+        predicted_doppler_rate=predicted_doppler_rate,
+    )
+
+    baseband = samples.astype(np.complex64)
+    baseband *= np.exp(1j * predicted_phase).astype(np.complex64)
+    expected = np.array(
+        [
+            abs(
+                np.dot(
+                    baseband
+                    * np.exp(
+                        1j * 2.0 * np.pi * float(offset) * relative_time
+                    ).astype(np.complex64),
+                    prompt_code,
+                )
+            )
+            for offset in DOPPLER_OFFSETS
+        ],
+        dtype=np.float32,
+    )
+    assert measurement.doppler_correlation is not None
+    np.testing.assert_allclose(
+        measurement.doppler_correlation,
+        expected,
+        rtol=5.0e-5,
+        atol=float(expected.max()) * 5.0e-6,
+    )
+    assert measurement.valid
 
 
 def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:

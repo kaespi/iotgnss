@@ -75,6 +75,12 @@ rate adjusted by the Doppler-to-carrier ratio. The code and carrier phases
 also include their predicted second derivatives, derived from the satellite
 prediction's frequency-independent LOS acceleration.
 
+Tracking uses complex64 sample-domain buffers while retaining float64 time
+and phase calculations. The Doppler search despreads the prompt signal once
+and advances across its uniformly spaced bins with a complex mixer recurrence,
+reset at each window. Code replicas are converted once per window and shared
+as views by all code/noise taps.
+
 The vector navigation EKF estimates ECEF position, ECEF velocity, receiver
 clock bias and receiver clock drift at 10 Hz by default. A failed PRN
 correlation is omitted from that epoch while its state continues to be
