@@ -11,7 +11,7 @@ DOPPLER_PREINTEGRATION_DURATION = 0.0001
 
 CODE_TAP_OFFSETS: NDArray[np.int16] = np.arange(-10, 11, dtype=np.int16)
 DOPPLER_OFFSETS: NDArray[np.float32] = np.arange(
-    -100.0, 100.1, 5.0, dtype=np.float32
+    -50.0, 50.1, 5.0, dtype=np.float32
 )
 NOISE_TAP_OFFSETS: NDArray[np.int32] = np.array(
     [-512, -256, -128, -64, 64, 128, 256, 512],
