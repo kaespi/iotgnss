@@ -1,0 +1,191 @@
+import numpy as np
+from numpy.typing import NDArray
+
+from .codes import gps_l1_ca
+from .constants import (
+    CODE_TAP_OFFSETS,
+    DOPPLER_OFFSETS,
+    GPS_CA_CHIP_RATE,
+    GPS_CA_CODE_LENGTH,
+    GPS_CA_CODE_PERIOD,
+    GPS_L1_FREQUENCY,
+    MAXIMUM_TRACKING_TAP,
+    NOISE_TAP_OFFSETS,
+)
+from .models import TrackingMeasurement
+
+
+def _interpolate_peak(
+    values: NDArray[np.float32],
+    coordinates: NDArray[np.float32],
+) -> tuple[float, float]:
+    index = int(np.argmax(values))
+    lower = max(0, index - 2)
+    upper = min(values.size, index + 3)
+    if upper - lower < 3:
+        return float(values[index]), float(coordinates[index])
+
+    x = np.asarray(coordinates[lower:upper], dtype=np.float64)
+    y = np.asarray(values[lower:upper], dtype=np.float64)
+    coefficients = np.polyfit(x, y, 2)
+    if coefficients[0] >= 0.0:
+        return float(values[index]), float(coordinates[index])
+
+    location = float(-coefficients[1] / (2.0 * coefficients[0]))
+    if location < x[0] or location > x[-1]:
+        return float(values[index]), float(coordinates[index])
+    magnitude = float(np.polyval(coefficients, location))
+    return magnitude, location
+
+
+def _code_samples(
+    prn: int,
+    relative_time: NDArray[np.float64],
+    code_phase: float,
+    doppler: float,
+    sample_rate: float,
+    tap_samples: float = 0.0,
+    satellite_code: NDArray[np.int8] | None = None,
+) -> NDArray[np.int8]:
+    code_rate = GPS_CA_CHIP_RATE * (1.0 + doppler / GPS_L1_FREQUENCY)
+    time = relative_time + tap_samples / sample_rate
+    phase = code_phase * GPS_CA_CHIP_RATE + time * code_rate
+    code_indices = np.mod(np.floor(phase), GPS_CA_CODE_LENGTH).astype(np.int32)
+    code = gps_l1_ca(prn)[0] if satellite_code is None else satellite_code
+    return code[code_indices]
+
+
+def _detection_threshold(hypothesis_count: int) -> float:
+    false_alarm_probability = 1.0e-5
+    log_no_hit = np.log1p(-false_alarm_probability) / hypothesis_count
+    return float(np.sqrt(-2.0 * np.log(-np.expm1(log_no_hit))))
+
+
+def correlate_tracking_window(
+    samples: NDArray[np.float32],
+    sample_rate: float,
+    intermediate_frequency: float,
+    prn: int,
+    predicted_code_phase: float,
+    predicted_doppler: float,
+    retain_correlations: bool = False,
+    correlation_sample_count: int | None = None,
+) -> TrackingMeasurement:
+    """Measure code phase and Doppler around one predicted satellite signal."""
+    if correlation_sample_count is None:
+        sample_count = samples.size
+        tap_margin = 0
+    else:
+        sample_count = correlation_sample_count
+        tap_margin = MAXIMUM_TRACKING_TAP
+        expected_samples = sample_count + 2 * tap_margin
+        if samples.size != expected_samples:
+            raise ValueError(
+                "extended tracking samples must include the full tap margin"
+            )
+    if sample_count < 2:
+        raise ValueError("tracking correlation needs at least two samples")
+
+    satellite_code = gps_l1_ca(prn)[0]
+    replica_code_phase = np.mod(
+        predicted_code_phase + 1.0 / GPS_CA_CHIP_RATE,
+        GPS_CA_CODE_PERIOD,
+    )
+    code_margin = MAXIMUM_TRACKING_TAP
+    code_time = (
+        np.arange(sample_count + 2 * code_margin)
+        - code_margin
+        - sample_count // 2
+    ) / sample_rate
+    extended_code = _code_samples(
+        prn,
+        code_time,
+        replica_code_phase,
+        predicted_doppler,
+        sample_rate,
+        satellite_code=satellite_code,
+    )
+
+    baseband_time = (
+        np.arange(samples.size) - tap_margin - sample_count // 2
+    ) / sample_rate
+    extended_baseband = np.asarray(samples, dtype=np.float32) * np.exp(
+        1j
+        * 2.0
+        * np.pi
+        * baseband_time
+        * (intermediate_frequency + predicted_doppler)
+    ).astype(np.complex64)
+
+    def tap_data(tap: int) -> NDArray[np.complex64]:
+        if tap_margin == 0:
+            return extended_baseband
+        start = tap_margin - tap
+        return extended_baseband[start : start + sample_count]
+
+    def tap_code(tap: int) -> NDArray[np.int8]:
+        start = code_margin if tap_margin > 0 else code_margin + tap
+        return extended_code[start : start + sample_count]
+
+    prompt_data = tap_data(0)
+    prompt_code = tap_code(0)
+    relative_time = (
+        np.arange(sample_count, dtype=np.float64) - sample_count // 2
+    ) / sample_rate
+    doppler_phase_rate = 1j * 2.0 * np.pi * relative_time
+
+    code_correlation = np.empty(CODE_TAP_OFFSETS.size, dtype=np.float32)
+    for index, tap in enumerate(CODE_TAP_OFFSETS):
+        code_correlation[index] = abs(np.dot(tap_data(int(tap)), tap_code(int(tap))))
+
+    doppler_correlation = np.empty(DOPPLER_OFFSETS.size, dtype=np.float32)
+    for index, offset in enumerate(DOPPLER_OFFSETS):
+        mixer = np.exp(float(offset) * doppler_phase_rate).astype(np.complex64)
+        doppler_correlation[index] = abs(np.dot(prompt_data * mixer, prompt_code))
+
+    noise_correlation = np.empty(NOISE_TAP_OFFSETS.size, dtype=np.float32)
+    for index, tap in enumerate(NOISE_TAP_OFFSETS):
+        noise_correlation[index] = abs(np.dot(tap_data(int(tap)), tap_code(int(tap))))
+    post_correlation_sigma = float(
+        np.median(noise_correlation) / np.sqrt(2.0 * np.log(2.0))
+    )
+    code_peak, code_location = _interpolate_peak(
+        code_correlation, CODE_TAP_OFFSETS.astype(np.float32)
+    )
+    doppler_peak, doppler_location = _interpolate_peak(
+        doppler_correlation, DOPPLER_OFFSETS
+    )
+    code_ratio = (
+        code_peak / post_correlation_sigma
+        if post_correlation_sigma > 0.0
+        else 0.0
+    )
+    doppler_ratio = (
+        doppler_peak / post_correlation_sigma if post_correlation_sigma > 0.0 else 0.0
+    )
+    peak_ratio = min(code_ratio, doppler_ratio)
+    threshold = _detection_threshold(CODE_TAP_OFFSETS.size + DOPPLER_OFFSETS.size)
+    valid = peak_ratio > threshold
+    duration = sample_count / sample_rate
+    cn0 = (
+        10.0 * np.log10(peak_ratio**2 / (2.0 * duration))
+        if peak_ratio > 0.0
+        else -np.inf
+    )
+    chip_time_scale = 1.0 + predicted_doppler / GPS_L1_FREQUENCY
+    code_phase = np.mod(
+        replica_code_phase
+        + code_location * chip_time_scale / sample_rate
+        - 1.0 / GPS_CA_CHIP_RATE,
+        GPS_CA_CODE_PERIOD,
+    )
+    return TrackingMeasurement(
+        prn=prn,
+        code_phase=float(code_phase),
+        doppler=float(predicted_doppler + doppler_location),
+        cn0=float(cn0),
+        peak_ratio=float(peak_ratio),
+        valid=bool(valid),
+        code_correlation=code_correlation if retain_correlations else None,
+        doppler_correlation=doppler_correlation if retain_correlations else None,
+    )

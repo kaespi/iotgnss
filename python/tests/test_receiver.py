@@ -1,27 +1,32 @@
 import json
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 
-from snapshot_receiver.acquisition import acquire
-from snapshot_receiver.codes import gps_l1_ca
-from snapshot_receiver.io import load_samples_sxnsr
-from snapshot_receiver.navigation import parse_rinex_navigation
-from snapshot_receiver.plotting import save_acquisition_plots, save_tracking_plots
-from snapshot_receiver.receiver import snapshot_receiver
-from snapshot_receiver.tracking import (
+from vector_receiver.acquisition import acquire
+from vector_receiver.codes import gps_l1_ca
+from vector_receiver.constants import (
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_PERIOD,
     MAXIMUM_TRACKING_TAP,
+)
+from vector_receiver.correlation import _code_samples, correlate_tracking_window
+from vector_receiver.initialization import initialize_snapshot
+from vector_receiver.io import load_samples_sxnsr
+from vector_receiver.models import (
     SatellitePrediction,
-    _bit_aligned_tracking_window,
-    _code_samples,
-    _project_measurement_to_sample_time,
-    correlate_tracking_window,
-    save_tracking_geojson,
+    SnapshotSolution,
     TrackingEpoch,
     TrackingMeasurement,
     TrackingResult,
+)
+from vector_receiver.navigation import parse_rinex_navigation
+from vector_receiver.output import save_tracking_geojson
+from vector_receiver.plotting import save_acquisition_plots, save_tracking_plots
+from vector_receiver.prediction import (
+    bit_aligned_tracking_window,
+    project_measurement_to_sample_time,
 )
 
 
@@ -53,8 +58,11 @@ def test_two_bit_unpacking_with_offset(tmp_path: Path) -> None:
 
 
 def test_gps_ca_matches_repository_reference() -> None:
+    reference = (
+        ROOT / "src" / "codes" / "gps_l1_ca_codes.txt"
+    ).read_text().splitlines()[0]
     expected = np.fromiter(
-        (1 if bit == "1" else -1 for bit in (ROOT / "src" / "codes" / "gps_l1_ca_codes.txt").read_text().splitlines()[0]),
+        (1 if bit == "1" else -1 for bit in reference),
         dtype=np.int8,
     )
     np.testing.assert_array_equal(gps_l1_ca(1)[0], expected)
@@ -73,7 +81,7 @@ def test_rinex_navigation_values() -> None:
 
 def test_flight_recording_position_and_velocity() -> None:
     samples = load_samples_sxnsr(STREAM, 20_480_000.0)
-    tow, position, velocity, acquisition = snapshot_receiver(
+    solution = initialize_snapshot(
         samples,
         20_480_000.0,
         5_499_998.47412109,
@@ -81,6 +89,10 @@ def test_flight_recording_position_and_velocity() -> None:
         REFERENCE_POSITION,
         NAVIGATION,
     )
+    tow = solution.tow
+    position = solution.position
+    velocity = solution.velocity
+    acquisition = solution.acquisition
 
     assert len(acquisition) >= 6
     assert abs(tow - 391_558.1) < 1.0
@@ -209,7 +221,7 @@ def test_tracking_window_uses_bit_edge_and_projects_code_phase() -> None:
         elevation=np.pi / 4.0,
     )
 
-    window = _bit_aligned_tracking_window(
+    window = bit_aligned_tracking_window(
         desired_sample_time,
         desired_tow,
         prediction,
@@ -226,7 +238,7 @@ def test_tracking_window_uses_bit_edge_and_projects_code_phase() -> None:
         peak_ratio=20.0,
         valid=True,
     )
-    projected = _project_measurement_to_sample_time(
+    projected = project_measurement_to_sample_time(
         measured,
         prediction,
         window,
@@ -257,7 +269,7 @@ def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None
         for index in range(2)
     )
     tracking = TrackingResult(
-        initial=None,  # type: ignore[arg-type]
+        initial=cast(SnapshotSolution, None),
         initial_sample_time=0.0,
         epochs=epochs,
     )
@@ -277,7 +289,9 @@ def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None
     assert line[0][0] < line[0][1]
 
 
-def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch) -> None:
+def test_tracking_plot_uses_absolute_shared_z_range(
+    tmp_path: Path, monkeypatch
+) -> None:
     correlations = [
         (np.array([1.0, 2.0]), np.array([3.0, 4.0])),
         (np.array([2.0, 4.0]), np.array([6.0, 8.0])),
@@ -306,17 +320,23 @@ def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch)
         for index, (code, doppler) in enumerate(correlations)
     )
     tracking = TrackingResult(
-        initial=type("Initial", (), {"ephemerides": [type("Eph", (), {"prn": 7})()]})(),
+        initial=cast(
+            SnapshotSolution,
+            type("Initial", (), {"ephemerides": [type("Eph", (), {"prn": 7})()]})(),
+        ),
         initial_sample_time=0.0,
         epochs=epochs,
     )
     captured = []
 
-    def write_html_stub(figure, filename, **kwargs) -> None:
+    def write_html_stub(figure, filename, **_kwargs) -> None:
         captured.append((figure, filename))
         Path(filename).write_text("<html>plotly</html>", encoding="utf-8")
 
-    monkeypatch.setattr("snapshot_receiver.plotting.go.Figure.write_html", write_html_stub)
+    monkeypatch.setattr(
+        "vector_receiver.plotting.go.Figure.write_html",
+        write_html_stub,
+    )
     save_tracking_plots(tracking, tmp_path)
 
     figure = captured[0][0]
@@ -329,8 +349,10 @@ def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch)
     assert figure.layout.scene.zaxis.range == (figure.data[0].cmin, figure.data[0].cmax)
 
 
-def test_acquisition_plot_exports_all_searched_prns(tmp_path: Path, monkeypatch) -> None:
-    from snapshot_receiver.acquisition import Acquisition
+def test_acquisition_plot_exports_all_searched_prns(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from vector_receiver.acquisition import Acquisition
 
     acquisition = Acquisition(
         prn=np.array([7], dtype=np.int16),
@@ -344,10 +366,13 @@ def test_acquisition_plot_exports_all_searched_prns(tmp_path: Path, monkeypatch)
         ),
     )
 
-    def write_html_stub(figure, filename, **kwargs) -> None:
+    def write_html_stub(_figure, filename, **_kwargs) -> None:
         Path(filename).write_text("<html>plotly</html>", encoding="utf-8")
 
-    monkeypatch.setattr("snapshot_receiver.plotting.go.Figure.write_html", write_html_stub)
+    monkeypatch.setattr(
+        "vector_receiver.plotting.go.Figure.write_html",
+        write_html_stub,
+    )
     files = save_acquisition_plots(
         acquisition,
         tmp_path,

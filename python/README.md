@@ -1,9 +1,19 @@
-# NumPy snapshot receiver
+# NumPy GPS vector receiver
 
-GPS L1 C/A snapshot receiver ported from `matlab/snapshotReceiver`.
-Acquisition performs packed-sample loading, carrier mixing, one-chip
-integration, coherent code summation and all PRN correlations with batched
-NumPy FFTs.
+GPS L1 C/A receiver implemented with NumPy. A short snapshot acquisition is
+used only to obtain the initial position and clock fix; subsequent samples are
+processed by a vector tracking receiver that predicts every channel from one
+shared navigation state.
+
+The implementation is organized by responsibility:
+
+- `vector_receiver.acquisition`: packed FFT acquisition
+- `vector_receiver.initialization`: snapshot-derived coarse PVT solution
+- `vector_receiver.correlation`: channel code/Doppler measurements
+- `vector_receiver.prediction`: satellite and bit-edge prediction
+- `vector_receiver.kalman`: vector navigation state estimation
+- `vector_receiver.tracking`: streaming multi-channel orchestration
+- `vector_receiver.output` and `vector_receiver.plotting`: result exports
 
 ## Run
 
@@ -14,24 +24,30 @@ python\.venv\Scripts\python.exe python\run_receiver.py
 ```
 
 The defaults use the supplied flight recording, broadcast ephemerides and
-reference ECEF position as the coarse initialization. Use `--initial-ecef`
+reference ECEF position for the initial snapshot fix. Use `--initial-ecef`
 with `x,y,z` meters when processing another recording. Use `--offset` to
 start reading the samples file at a given number of seconds (default `0`).
+
+The command-line program is a thin entry point to `VectorReceiver` and the
+functions exposed by the `vector_receiver` package. The former
+`snapshot_receiver` import path remains as a compatibility shim for older
+callers.
 
 Save a self-contained interactive three-dimensional
 frequency/code-phase/correlation surface for all 32 GPS PRNs, including
 satellites that were not acquired:
 
 ```powershell
-python\.venv\Scripts\python.exe python\run_receiver.py --plot-acquisition python\acquisition_plots
+python\.venv\Scripts\python.exe python\run_receiver.py `
+  --plot-acquisition python\acquisition_plots
 ```
 
 The HTML files can be rotated, zoomed, and inspected directly in a browser.
 
-## Vector tracking
+## Continuous vector tracking
 
-The receiver can continue from the initial acquisition/PVT fix with a
-20 ms coherent vector-tracking correlator:
+After the initial snapshot/PVT fix, the receiver continues with a 20 ms
+coherent vector-tracking correlator:
 
 ```powershell
 python\.venv\Scripts\python.exe python\run_receiver.py `
