@@ -32,6 +32,7 @@ class SatellitePrediction:
     range_rate: float
     unit_los: NDArray[np.float64]
     elevation: float
+    range_acceleration: float = 0.0
 
 
 @dataclass(frozen=True)

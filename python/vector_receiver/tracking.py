@@ -165,9 +165,18 @@ def track_vector(
                     window.center_tow,
                     -GPS_L1_FREQUENCY
                     / SPEED_OF_LIGHT
-                    * prediction.range_rate,
+                    * (
+                        prediction.range_rate
+                        + prediction.range_acceleration
+                        * (window.center_sample_time - sample_time)
+                    ),
                     retain_correlations,
                     sample_tow_origin=sample_tow_origin,
+                    predicted_doppler_rate=(
+                        -GPS_L1_FREQUENCY
+                        / SPEED_OF_LIGHT
+                        * prediction.range_acceleration
+                    ),
                 )
                 for ephemeris, prediction, window, buffer_start, buffer_end in zip(
                     initial.ephemerides,
@@ -183,6 +192,11 @@ def track_vector(
                     prediction,
                     window,
                     sample_time,
+                    doppler_rate=(
+                        -GPS_L1_FREQUENCY
+                        / SPEED_OF_LIGHT
+                        * prediction.range_acceleration
+                    ),
                 )
                 for future, prediction, window in zip(
                     futures, predictions, windows

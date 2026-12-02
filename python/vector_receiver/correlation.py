@@ -46,10 +46,16 @@ def _code_samples(
     sample_rate: float,
     tap_samples: float = 0.0,
     satellite_code: NDArray[np.int8] | None = None,
+    doppler_rate: float = 0.0,
 ) -> NDArray[np.int8]:
     code_rate = GPS_CA_CHIP_RATE * (1.0 + doppler / GPS_L1_FREQUENCY)
+    code_acceleration = GPS_CA_CHIP_RATE * doppler_rate / GPS_L1_FREQUENCY
     time = relative_time + tap_samples / sample_rate
-    phase = code_phase * GPS_CA_CHIP_RATE + time * code_rate
+    phase = (
+        code_phase * GPS_CA_CHIP_RATE
+        + time * code_rate
+        + 0.5 * time**2 * code_acceleration
+    )
     code_indices = np.mod(np.floor(phase), GPS_CA_CODE_LENGTH).astype(np.int32)
     code = gps_l1_ca(prn)[0] if satellite_code is None else satellite_code
     return code[code_indices]
@@ -70,6 +76,7 @@ def correlate_tracking_window(
     predicted_doppler: float,
     retain_correlations: bool = False,
     sample_tow_origin: float = 0.0,
+    predicted_doppler_rate: float = 0.0,
 ) -> TrackingMeasurement:
     """Measure code phase and Doppler over one bit-aligned sample interval."""
     sample_count = samples.size
@@ -94,6 +101,7 @@ def correlate_tracking_window(
         predicted_doppler,
         sample_rate,
         satellite_code=satellite_code,
+        doppler_rate=predicted_doppler_rate,
     )
 
     baseband_time = (
@@ -107,8 +115,10 @@ def correlate_tracking_window(
         1j
         * 2.0
         * np.pi
-        * baseband_time
-        * (intermediate_frequency + predicted_doppler)
+        * (
+            baseband_time * (intermediate_frequency + predicted_doppler)
+            + 0.5 * baseband_time**2 * predicted_doppler_rate
+        )
     ).astype(np.complex64)
 
     def tap_code(tap: int) -> NDArray[np.int8]:
@@ -161,9 +171,12 @@ def correlate_tracking_window(
         else -np.inf
     )
     chip_time_scale = 1.0 + predicted_doppler / GPS_L1_FREQUENCY
+    chip_acceleration_scale = predicted_doppler_rate / GPS_L1_FREQUENCY
+    tap_time = code_location / sample_rate
     code_phase = np.mod(
         replica_code_phase
-        + code_location * chip_time_scale / sample_rate
+        + tap_time * chip_time_scale
+        + 0.5 * tap_time**2 * chip_acceleration_scale
         - 1.0 / GPS_CA_CHIP_RATE,
         GPS_CA_CODE_PERIOD,
     )

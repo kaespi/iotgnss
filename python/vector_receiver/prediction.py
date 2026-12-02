@@ -56,6 +56,52 @@ def predict_satellite(
     beta: NDArray[np.float64],
     day_of_year: int,
 ) -> SatellitePrediction:
+    pseudorange, range_rate, unit_los, elevation = _prediction_components(
+        state, tow, ephemeris, alpha, beta, day_of_year
+    )
+    acceleration_interval = 1.0
+    previous_state = state.copy()
+    previous_state[:3] -= state[3:6] * acceleration_interval
+    previous_state[6] -= state[7] * acceleration_interval
+    next_state = state.copy()
+    next_state[:3] += state[3:6] * acceleration_interval
+    next_state[6] += state[7] * acceleration_interval
+    _, previous_range_rate, _, _ = _prediction_components(
+        previous_state,
+        tow - acceleration_interval,
+        ephemeris,
+        alpha,
+        beta,
+        day_of_year,
+    )
+    _, next_range_rate, _, _ = _prediction_components(
+        next_state,
+        tow + acceleration_interval,
+        ephemeris,
+        alpha,
+        beta,
+        day_of_year,
+    )
+    range_acceleration = (
+        next_range_rate - previous_range_rate
+    ) / (2.0 * acceleration_interval)
+    return SatellitePrediction(
+        tow=float(tow - pseudorange / SPEED_OF_LIGHT),
+        range_rate=float(range_rate),
+        unit_los=unit_los,
+        elevation=float(elevation),
+        range_acceleration=float(range_acceleration),
+    )
+
+
+def _prediction_components(
+    state: NDArray[np.float64],
+    tow: float,
+    ephemeris: Ephemeris,
+    alpha: NDArray[np.float64],
+    beta: NDArray[np.float64],
+    day_of_year: int,
+) -> tuple[float, float, NDArray[np.float64], float]:
     position = state[:3]
     velocity = state[3:6]
     clock_bias = state[6]
@@ -99,13 +145,37 @@ def predict_satellite(
         + clock_drift
         - SPEED_OF_LIGHT * satellite_clock_drift
     )
-    signal_tow = tow - pseudorange / SPEED_OF_LIGHT
-    return SatellitePrediction(
-        tow=float(signal_tow),
-        range_rate=float(range_rate),
-        unit_los=unit_los,
-        elevation=float(elevation),
+    return float(pseudorange), float(range_rate), unit_los, float(elevation)
+
+
+def _signal_tow_offset(
+    prediction: SatellitePrediction,
+    sample_offset: float,
+) -> float:
+    code_time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
+    acceleration_time_scale = -prediction.range_acceleration / SPEED_OF_LIGHT
+    return (
+        sample_offset * code_time_scale
+        + 0.5 * acceleration_time_scale * sample_offset**2
     )
+
+
+def _sample_offset_for_signal_tow(
+    prediction: SatellitePrediction,
+    signal_tow_offset: float,
+) -> float:
+    code_time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
+    acceleration_time_scale = -prediction.range_acceleration / SPEED_OF_LIGHT
+    sample_offset = signal_tow_offset / code_time_scale
+    for _ in range(4):
+        error = (
+            _signal_tow_offset(prediction, sample_offset) - signal_tow_offset
+        )
+        derivative = code_time_scale + acceleration_time_scale * sample_offset
+        if derivative <= 0.0:
+            raise ValueError("predicted signal TOW does not increase with sample time")
+        sample_offset -= error / derivative
+    return float(sample_offset)
 
 
 def bit_aligned_tracking_window(
@@ -114,11 +184,14 @@ def bit_aligned_tracking_window(
     sample_rate: float,
     sample_tow_origin: float = 0.0,
 ) -> TrackingWindow:
-    code_time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
     sample_tow = prediction.tow - sample_tow_origin
     bit_phase = np.mod(sample_tow, TRACKING_CORRELATION_DURATION)
-    edge_time = desired_sample_time - bit_phase / code_time_scale
-    next_edge_time = edge_time + TRACKING_CORRELATION_DURATION / code_time_scale
+    edge_time = desired_sample_time + _sample_offset_for_signal_tow(
+        prediction, -bit_phase
+    )
+    next_edge_time = desired_sample_time + _sample_offset_for_signal_tow(
+        prediction, TRACKING_CORRELATION_DURATION - bit_phase
+    )
     first_sample = ceil(edge_time * sample_rate - 1.0e-9)
     stop_sample = ceil(next_edge_time * sample_rate - 1.0e-9)
     sample_count = stop_sample - first_sample
@@ -127,7 +200,9 @@ def bit_aligned_tracking_window(
     center_sample_time = (first_sample + sample_count // 2) / sample_rate
     center_tow = (
         prediction.tow
-        + (center_sample_time - desired_sample_time) * code_time_scale
+        + _signal_tow_offset(
+            prediction, center_sample_time - desired_sample_time
+        )
     )
     return TrackingWindow(
         first_sample=first_sample,
@@ -142,11 +217,20 @@ def project_measurement_to_sample_time(
     prediction: SatellitePrediction,
     window: TrackingWindow,
     sample_time: float,
+    doppler_rate: float = 0.0,
 ) -> TrackingMeasurement:
-    code_time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
+    center_offset = window.center_sample_time - sample_time
     projected_code_phase = np.mod(
         measurement.code_phase
-        + (sample_time - window.center_sample_time) * code_time_scale,
+        - _signal_tow_offset(prediction, center_offset),
         GPS_CA_CODE_PERIOD,
     )
-    return replace(measurement, code_phase=float(projected_code_phase))
+    projected_doppler = (
+        measurement.doppler
+        + doppler_rate * (sample_time - window.center_sample_time)
+    )
+    return replace(
+        measurement,
+        code_phase=float(projected_code_phase),
+        doppler=float(projected_doppler),
+    )

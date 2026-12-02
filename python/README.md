@@ -66,12 +66,14 @@ requested solution time. All code/noise taps correlate that same sample
 interval; each tap moves the spreading-code replica instead of shifting the
 sample window, so no tap deliberately spans a bit transition.
 The measured code phase is referred to the centre of that aligned interval
-and projected, with Doppler-adjusted code rate, to the requested navigation
-sample time before the EKF update. Predicted signal TOW is mapped to sample
-time by subtracting the TOW at sample zero. Each tracked PRN uses 21
+and projected, with Doppler- and LOS-acceleration-adjusted code rate, to the
+requested navigation sample time before the EKF update. Predicted signal TOW
+is mapped to sample time by subtracting the TOW at sample zero. Each tracked PRN uses 21
 sample-spaced code taps and frequency bins around the EKF prediction. Both
 discriminators use five-point quadratic interpolation and a receiver-code
-rate adjusted by the Doppler-to-carrier ratio.
+rate adjusted by the Doppler-to-carrier ratio. The code and carrier phases
+also include their predicted second derivatives, derived from the satellite
+prediction's frequency-independent LOS acceleration.
 
 The vector navigation EKF estimates ECEF position, ECEF velocity, receiver
 clock bias and receiver clock drift at 10 Hz by default. A failed PRN

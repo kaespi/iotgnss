@@ -167,6 +167,7 @@ def test_tracking_correlator_moves_code_over_one_sample_window() -> None:
     sample_count = 20_000
     prn = 7
     predicted_doppler = 1_250.0
+    predicted_doppler_rate = 1_000_000.0
     predicted_tow = 0.0004
     actual_tap = 3.0
     relative_time = (np.arange(sample_count) - sample_count // 2) / sample_rate
@@ -180,12 +181,15 @@ def test_tracking_correlator_moves_code_over_one_sample_window() -> None:
         predicted_doppler,
         sample_rate,
         actual_tap,
+        doppler_rate=predicted_doppler_rate,
     )
     samples = direct_code * np.cos(
         2.0
         * np.pi
-        * (intermediate_frequency + predicted_doppler)
-        * relative_time
+        * (
+            (intermediate_frequency + predicted_doppler) * relative_time
+            + 0.5 * predicted_doppler_rate * relative_time**2
+        )
     )
 
     measurement = correlate_tracking_window(
@@ -195,16 +199,49 @@ def test_tracking_correlator_moves_code_over_one_sample_window() -> None:
         prn,
         predicted_tow,
         predicted_doppler,
+        predicted_doppler_rate=predicted_doppler_rate,
     )
 
+    actual_tap_time = actual_tap / sample_rate
     expected_phase = (
         predicted_tow
-        + actual_tap
-        * (1.0 + predicted_doppler / 1.57542e9)
-        / sample_rate
+        + actual_tap_time * (1.0 + predicted_doppler / 1.57542e9)
+        + 0.5 * actual_tap_time**2 * predicted_doppler_rate / 1.57542e9
     )
     assert measurement.valid
     assert abs(measurement.code_phase - expected_phase) < 0.1 / sample_rate
+
+
+def test_tracking_code_samples_include_doppler_rate() -> None:
+    sample_rate = 20_480_000.0
+    relative_time = np.array([-0.01, 0.0, 0.01])
+    doppler = 1_250.0
+    doppler_rate = 100_000.0
+    code_phase = 0.0004
+    prn = 7
+
+    samples = _code_samples(
+        prn,
+        relative_time,
+        code_phase,
+        doppler,
+        sample_rate,
+        doppler_rate=doppler_rate,
+    )
+
+    chip_phase = (
+        code_phase * GPS_CA_CHIP_RATE
+        + relative_time
+        * GPS_CA_CHIP_RATE
+        * (1.0 + doppler / 1.57542e9)
+        + 0.5
+        * relative_time**2
+        * GPS_CA_CHIP_RATE
+        * doppler_rate
+        / 1.57542e9
+    )
+    expected_indices = np.mod(np.floor(chip_phase), 1023).astype(np.int32)
+    np.testing.assert_array_equal(samples, gps_l1_ca(prn)[0][expected_indices])
 
 
 def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:
@@ -277,6 +314,47 @@ def test_tracking_window_scales_signal_tow_by_range_rate() -> None:
         window.center_tow,
         prediction.tow
         + (window.center_sample_time - desired_sample_time) * time_scale,
+    )
+
+
+def test_tracking_window_accelerates_signal_tow_over_the_bit() -> None:
+    sample_rate = 20_480_000.0
+    desired_sample_time = 0.5137
+    prediction = SatellitePrediction(
+        tow=0.0137,
+        range_rate=0.0,
+        range_acceleration=SPEED_OF_LIGHT,
+        unit_los=np.zeros(3),
+        elevation=np.pi / 4.0,
+    )
+    previous_edge_offset = 1.0 - np.sqrt(
+        1.0 + 2.0 * float(np.mod(prediction.tow, 0.02))
+    )
+    next_edge_offset = 1.0 - np.sqrt(
+        1.0 - 2.0 * (0.02 - float(np.mod(prediction.tow, 0.02)))
+    )
+    expected_first_sample = ceil(
+        (desired_sample_time + previous_edge_offset) * sample_rate - 1.0e-9
+    )
+    expected_stop_sample = ceil(
+        (desired_sample_time + next_edge_offset) * sample_rate - 1.0e-9
+    )
+
+    window = bit_aligned_tracking_window(
+        desired_sample_time,
+        prediction,
+        sample_rate,
+    )
+
+    assert window.first_sample == expected_first_sample
+    assert window.sample_count == expected_stop_sample - expected_first_sample
+    projected_tow_offset = (
+        (window.center_sample_time - desired_sample_time)
+        - 0.5 * (window.center_sample_time - desired_sample_time) ** 2
+    )
+    assert np.isclose(
+        window.center_tow,
+        prediction.tow + projected_tow_offset,
     )
 
 
