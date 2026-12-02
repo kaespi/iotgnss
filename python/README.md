@@ -62,14 +62,16 @@ python\.venv\Scripts\python.exe python\run_receiver.py `
 
 At each navigation epoch, each PRN independently uses the 20 ms interval
 which starts on the predicted navigation-bit/code edge at or preceding the
-requested solution time. Every code/noise tap gets its own correspondingly
-shifted sample interval, so no tap deliberately spans a bit transition.
+requested solution time. All code/noise taps correlate that same sample
+interval; each tap moves the spreading-code replica instead of shifting the
+sample window, so no tap deliberately spans a bit transition.
 The measured code phase is referred to the centre of that aligned interval
 and projected, with Doppler-adjusted code rate, to the requested navigation
-sample time before the EKF update. Each tracked PRN uses 21 sample-spaced
-code taps and frequency bins around the EKF prediction. Both discriminators
-use five-point quadratic interpolation and a receiver-code rate adjusted by
-the Doppler-to-carrier ratio.
+sample time before the EKF update. Predicted signal TOW is mapped to sample
+time by subtracting the TOW at sample zero. Each tracked PRN uses 21
+sample-spaced code taps and frequency bins around the EKF prediction. Both
+discriminators use five-point quadratic interpolation and a receiver-code
+rate adjusted by the Doppler-to-carrier ratio.
 
 The vector navigation EKF estimates ECEF position, ECEF velocity, receiver
 clock bias and receiver clock drift at 10 Hz by default. A failed PRN

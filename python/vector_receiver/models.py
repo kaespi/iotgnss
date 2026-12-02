@@ -28,9 +28,8 @@ InitialReceiverSolution = SnapshotSolution
 
 @dataclass(frozen=True)
 class SatellitePrediction:
-    pseudorange: float
-    doppler: float
-    code_phase: float
+    tow: float
+    range_rate: float
     unit_los: NDArray[np.float64]
     elevation: float
 

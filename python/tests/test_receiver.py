@@ -1,4 +1,5 @@
 import json
+from math import ceil
 from pathlib import Path
 from typing import cast
 
@@ -9,7 +10,6 @@ from vector_receiver.codes import gps_l1_ca
 from vector_receiver.constants import (
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_PERIOD,
-    MAXIMUM_TRACKING_TAP,
 )
 from vector_receiver.correlation import _code_samples, correlate_tracking_window
 from vector_receiver.initialization import initialize_snapshot
@@ -21,7 +21,7 @@ from vector_receiver.models import (
     TrackingMeasurement,
     TrackingResult,
 )
-from vector_receiver.navigation import parse_rinex_navigation
+from vector_receiver.navigation import SPEED_OF_LIGHT, parse_rinex_navigation
 from vector_receiver.output import save_tracking_geojson
 from vector_receiver.plotting import save_acquisition_plots, save_tracking_plots
 from vector_receiver.prediction import (
@@ -117,14 +117,16 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
     sample_count = 20_000
     prn = 7
     predicted_doppler = 1_250.0
-    predicted_code_phase = 0.0004
+    sample_tow_origin = 391_558.0
+    relative_tow = 0.0004
+    predicted_tow = sample_tow_origin + relative_tow
     actual_tap = 3.0
     relative_time = (np.arange(sample_count) - sample_count // 2) / sample_rate
     direct_code = _code_samples(
         prn,
         relative_time,
         np.mod(
-            predicted_code_phase + 1.0 / GPS_CA_CHIP_RATE,
+            relative_tow + 1.0 / GPS_CA_CHIP_RATE,
             GPS_CA_CODE_PERIOD,
         ),
         predicted_doppler,
@@ -144,12 +146,13 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
         sample_rate,
         intermediate_frequency,
         prn,
-        predicted_code_phase,
+        predicted_tow,
         predicted_doppler,
+        sample_tow_origin=sample_tow_origin,
     )
 
     expected_phase = (
-        predicted_code_phase
+        relative_tow
         + actual_tap
         * (1.0 + predicted_doppler / 1.57542e9)
         / sample_rate
@@ -158,24 +161,20 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
     assert abs(measurement.code_phase - expected_phase) < 0.1 / sample_rate
 
 
-def test_tracking_correlator_aligns_each_tap_window() -> None:
+def test_tracking_correlator_moves_code_over_one_sample_window() -> None:
     sample_rate = 20_480_000.0
     intermediate_frequency = 5_499_998.47412109
     sample_count = 20_000
     prn = 7
     predicted_doppler = 1_250.0
-    predicted_code_phase = 0.0004
+    predicted_tow = 0.0004
     actual_tap = 3.0
-    relative_time = (
-        np.arange(sample_count + 2 * MAXIMUM_TRACKING_TAP)
-        - MAXIMUM_TRACKING_TAP
-        - sample_count // 2
-    ) / sample_rate
+    relative_time = (np.arange(sample_count) - sample_count // 2) / sample_rate
     direct_code = _code_samples(
         prn,
         relative_time,
         np.mod(
-            predicted_code_phase + 1.0 / GPS_CA_CHIP_RATE,
+            predicted_tow + 1.0 / GPS_CA_CHIP_RATE,
             GPS_CA_CODE_PERIOD,
         ),
         predicted_doppler,
@@ -194,13 +193,12 @@ def test_tracking_correlator_aligns_each_tap_window() -> None:
         sample_rate,
         intermediate_frequency,
         prn,
-        predicted_code_phase,
+        predicted_tow,
         predicted_doppler,
-        correlation_sample_count=sample_count,
     )
 
     expected_phase = (
-        predicted_code_phase
+        predicted_tow
         + actual_tap
         * (1.0 + predicted_doppler / 1.57542e9)
         / sample_rate
@@ -209,31 +207,35 @@ def test_tracking_correlator_aligns_each_tap_window() -> None:
     assert abs(measurement.code_phase - expected_phase) < 0.1 / sample_rate
 
 
-def test_tracking_window_uses_bit_edge_and_projects_code_phase() -> None:
+def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:
     sample_rate = 20_480_000.0
     desired_sample_time = 0.5137
-    desired_tow = 0.0137
+    sample_tow_origin = 391_558.0
     prediction = SatellitePrediction(
-        pseudorange=0.0,
-        doppler=0.0,
-        code_phase=0.00035,
+        tow=sample_tow_origin + 0.0137,
+        range_rate=0.0,
         unit_los=np.zeros(3),
         elevation=np.pi / 4.0,
     )
 
     window = bit_aligned_tracking_window(
         desired_sample_time,
-        desired_tow,
         prediction,
         sample_rate,
+        sample_tow_origin,
     )
 
     assert window.first_sample == round(0.5 * sample_rate)
     assert window.sample_count == round(0.02 * sample_rate)
+    assert np.isclose(window.center_tow - sample_tow_origin, 0.01)
     measured = TrackingMeasurement(
         prn=7,
-        code_phase=window.center_code_phase + 3.0 / sample_rate,
-        doppler=prediction.doppler,
+        code_phase=np.mod(
+            window.center_tow - sample_tow_origin,
+            GPS_CA_CODE_PERIOD,
+        )
+        + 3.0 / sample_rate,
+        doppler=0.0,
         cn0=40.0,
         peak_ratio=20.0,
         valid=True,
@@ -246,10 +248,62 @@ def test_tracking_window_uses_bit_edge_and_projects_code_phase() -> None:
     )
 
     expected = np.mod(
-        prediction.code_phase + 3.0 / sample_rate,
+        prediction.tow - sample_tow_origin + 3.0 / sample_rate,
         GPS_CA_CODE_PERIOD,
     )
     assert np.isclose(projected.code_phase, expected)
+
+
+def test_tracking_window_scales_signal_tow_by_range_rate() -> None:
+    sample_rate = 20_480_000.0
+    desired_sample_time = 0.5137
+    prediction = SatellitePrediction(
+        tow=0.0137,
+        range_rate=600.0,
+        unit_los=np.zeros(3),
+        elevation=np.pi / 4.0,
+    )
+    time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
+    edge_time = desired_sample_time - prediction.tow / time_scale
+
+    window = bit_aligned_tracking_window(
+        desired_sample_time,
+        prediction,
+        sample_rate,
+    )
+
+    assert window.first_sample == ceil(edge_time * sample_rate - 1.0e-9)
+    assert np.isclose(
+        window.center_tow,
+        prediction.tow
+        + (window.center_sample_time - desired_sample_time) * time_scale,
+    )
+
+
+def test_tracking_window_maps_absolute_tow_to_sample_time_origin() -> None:
+    sample_rate = 20_480_000.0
+    desired_sample_time = 0.5137
+    sample_tow_origin = 391_558.09405969747
+    prediction = SatellitePrediction(
+        tow=sample_tow_origin + 0.0137,
+        range_rate=0.0,
+        unit_los=np.zeros(3),
+        elevation=np.pi / 4.0,
+    )
+
+    window = bit_aligned_tracking_window(
+        desired_sample_time,
+        prediction,
+        sample_rate,
+        sample_tow_origin,
+    )
+
+    assert window.first_sample == round(0.5 * sample_rate)
+    assert window.sample_count == round(0.02 * sample_rate)
+    assert np.isclose(
+        window.center_tow - sample_tow_origin,
+        0.01,
+    )
 
 
 def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None:

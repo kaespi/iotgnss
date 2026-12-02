@@ -44,7 +44,7 @@ def update_ekf(
     predictions: list[SatellitePrediction],
     measurements: list[TrackingMeasurement],
     sample_rate: float,
-    sample_elapsed: float,
+    sample_tow_origin: float = 0.0,
 ) -> None:
     if not measurements:
         return
@@ -53,18 +53,17 @@ def update_ekf(
     rows: list[NDArray[np.float64]] = []
     variances: list[float] = []
     for prediction, measurement in zip(predictions, measurements):
-        cycle = np.round(
-            (
-                sample_elapsed
-                - measurement.code_phase
-                - prediction.pseudorange / SPEED_OF_LIGHT
-            )
-            / GPS_CA_CODE_PERIOD
+        predicted_code_phase = np.mod(
+            prediction.tow - sample_tow_origin,
+            GPS_CA_CODE_PERIOD,
         )
-        measured_pseudorange = (
-            sample_elapsed - cycle * GPS_CA_CODE_PERIOD - measurement.code_phase
-        ) * SPEED_OF_LIGHT
-        residuals.append(measured_pseudorange - prediction.pseudorange)
+        code_residual = np.mod(
+            predicted_code_phase
+            - measurement.code_phase
+            + GPS_CA_CODE_PERIOD / 2.0,
+            GPS_CA_CODE_PERIOD,
+        ) - GPS_CA_CODE_PERIOD / 2.0
+        residuals.append(code_residual * SPEED_OF_LIGHT)
         pseudorange_row = np.zeros(8)
         pseudorange_row[:3] = prediction.unit_los
         pseudorange_row[6] = 1.0
@@ -72,14 +71,16 @@ def update_ekf(
         ratio = max(measurement.peak_ratio, 1.0)
         variances.append(max((SPEED_OF_LIGHT / sample_rate / ratio) ** 2, 5.0**2))
 
-        residuals.append(measurement.doppler - prediction.doppler)
-        doppler_row = np.zeros(8)
-        doppler_row[3:6] = (
-            -GPS_L1_FREQUENCY / SPEED_OF_LIGHT * prediction.unit_los
+        measured_range_rate = (
+            -SPEED_OF_LIGHT / GPS_L1_FREQUENCY * measurement.doppler
         )
-        doppler_row[7] = -GPS_L1_FREQUENCY / SPEED_OF_LIGHT
-        rows.append(doppler_row)
-        variances.append(max((5.0 / ratio) ** 2, 0.01**2))
+        residuals.append(measured_range_rate - prediction.range_rate)
+        range_rate_row = np.zeros(8)
+        range_rate_row[3:6] = prediction.unit_los
+        range_rate_row[7] = 1.0
+        rows.append(range_rate_row)
+        range_rate_sigma = SPEED_OF_LIGHT / GPS_L1_FREQUENCY * 5.0 / ratio
+        variances.append(max(range_rate_sigma**2, 0.01**2))
 
     observation = np.asarray(rows)
     residual = np.asarray(residuals)

@@ -6,13 +6,14 @@ from pathlib import Path
 import numpy as np
 
 from .constants import (
-    MAXIMUM_TRACKING_TAP,
+    GPS_L1_FREQUENCY,
     TRACKING_CORRELATION_DURATION,
 )
 from .correlation import correlate_tracking_window
 from .io import load_samples_sxnsr_at_sample
 from .kalman import EkfState, propagate_ekf, update_ekf
 from .models import SnapshotSolution, TrackingEpoch, TrackingResult
+from .navigation import SPEED_OF_LIGHT
 from .prediction import (
     bit_aligned_tracking_window,
     predict_satellite,
@@ -99,6 +100,7 @@ def track_vector(
     epoch_count = int(np.floor(duration / update_interval))
     epochs: list[TrackingEpoch] = []
     previous_tow = initial.tow
+    sample_tow_origin = initial.tow - initial_sample_time
     worker_count = min(len(initial.ephemerides), os.cpu_count() or 1, 8)
 
     with ThreadPoolExecutor(max_workers=worker_count) as executor:
@@ -120,26 +122,23 @@ def track_vector(
                     initial.alpha,
                     initial.beta,
                     initial.day_of_year,
-                    sample_time - initial_sample_time,
                 )
                 for ephemeris in initial.ephemerides
             ]
             windows = [
                 bit_aligned_tracking_window(
                     sample_time,
-                    tow,
                     prediction,
                     sample_rate,
+                    sample_tow_origin=sample_tow_origin,
                 )
                 for prediction in predictions
             ]
             buffer_starts = [
-                window.first_sample - MAXIMUM_TRACKING_TAP for window in windows
+                window.first_sample for window in windows
             ]
             buffer_ends = [
-                window.first_sample
-                + window.sample_count
-                + MAXIMUM_TRACKING_TAP
+                window.first_sample + window.sample_count
                 for window in windows
             ]
             epoch_buffer_start = min(buffer_starts)
@@ -163,10 +162,12 @@ def track_vector(
                     sample_rate,
                     intermediate_frequency,
                     ephemeris.prn,
-                    window.center_code_phase,
-                    prediction.doppler,
+                    window.center_tow,
+                    -GPS_L1_FREQUENCY
+                    / SPEED_OF_LIGHT
+                    * prediction.range_rate,
                     retain_correlations,
-                    window.sample_count,
+                    sample_tow_origin=sample_tow_origin,
                 )
                 for ephemeris, prediction, window, buffer_start, buffer_end in zip(
                     initial.ephemerides,
@@ -200,7 +201,7 @@ def track_vector(
                 valid_predictions,
                 valid_measurements,
                 sample_rate,
-                sample_time - initial_sample_time,
+                sample_tow_origin=sample_tow_origin,
             )
             epochs.append(
                 TrackingEpoch(

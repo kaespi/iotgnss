@@ -66,29 +66,19 @@ def correlate_tracking_window(
     sample_rate: float,
     intermediate_frequency: float,
     prn: int,
-    predicted_code_phase: float,
+    predicted_tow: float,
     predicted_doppler: float,
     retain_correlations: bool = False,
-    correlation_sample_count: int | None = None,
+    sample_tow_origin: float = 0.0,
 ) -> TrackingMeasurement:
-    """Measure code phase and Doppler around one predicted satellite signal."""
-    if correlation_sample_count is None:
-        sample_count = samples.size
-        tap_margin = 0
-    else:
-        sample_count = correlation_sample_count
-        tap_margin = MAXIMUM_TRACKING_TAP
-        expected_samples = sample_count + 2 * tap_margin
-        if samples.size != expected_samples:
-            raise ValueError(
-                "extended tracking samples must include the full tap margin"
-            )
+    """Measure code phase and Doppler over one bit-aligned sample interval."""
+    sample_count = samples.size
     if sample_count < 2:
         raise ValueError("tracking correlation needs at least two samples")
 
     satellite_code = gps_l1_ca(prn)[0]
     replica_code_phase = np.mod(
-        predicted_code_phase + 1.0 / GPS_CA_CHIP_RATE,
+        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE,
         GPS_CA_CODE_PERIOD,
     )
     code_margin = MAXIMUM_TRACKING_TAP
@@ -107,9 +97,13 @@ def correlate_tracking_window(
     )
 
     baseband_time = (
-        np.arange(samples.size) - tap_margin - sample_count // 2
+        np.arange(sample_count, dtype=np.float64) - sample_count // 2
     ) / sample_rate
-    extended_baseband = np.asarray(samples, dtype=np.float32) * np.exp(
+    extended_baseband: NDArray[np.complex64] = np.asarray(
+        samples,
+        dtype=np.complex64,
+    )
+    extended_baseband *= np.exp(
         1j
         * 2.0
         * np.pi
@@ -117,17 +111,11 @@ def correlate_tracking_window(
         * (intermediate_frequency + predicted_doppler)
     ).astype(np.complex64)
 
-    def tap_data(tap: int) -> NDArray[np.complex64]:
-        if tap_margin == 0:
-            return extended_baseband
-        start = tap_margin - tap
-        return extended_baseband[start : start + sample_count]
-
     def tap_code(tap: int) -> NDArray[np.int8]:
-        start = code_margin if tap_margin > 0 else code_margin + tap
+        start = code_margin + tap
         return extended_code[start : start + sample_count]
 
-    prompt_data = tap_data(0)
+    prompt_data = extended_baseband
     prompt_code = tap_code(0)
     relative_time = (
         np.arange(sample_count, dtype=np.float64) - sample_count // 2
@@ -136,7 +124,7 @@ def correlate_tracking_window(
 
     code_correlation = np.empty(CODE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(CODE_TAP_OFFSETS):
-        code_correlation[index] = abs(np.dot(tap_data(int(tap)), tap_code(int(tap))))
+        code_correlation[index] = abs(np.dot(prompt_data, tap_code(int(tap))))
 
     doppler_correlation = np.empty(DOPPLER_OFFSETS.size, dtype=np.float32)
     for index, offset in enumerate(DOPPLER_OFFSETS):
@@ -145,7 +133,7 @@ def correlate_tracking_window(
 
     noise_correlation = np.empty(NOISE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(NOISE_TAP_OFFSETS):
-        noise_correlation[index] = abs(np.dot(tap_data(int(tap)), tap_code(int(tap))))
+        noise_correlation[index] = abs(np.dot(prompt_data, tap_code(int(tap))))
     post_correlation_sigma = float(
         np.median(noise_correlation) / np.sqrt(2.0 * np.log(2.0))
     )

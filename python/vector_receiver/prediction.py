@@ -6,7 +6,6 @@ from numpy.typing import NDArray
 
 from .constants import (
     GPS_CA_CODE_PERIOD,
-    GPS_L1_FREQUENCY,
     TRACKING_CORRELATION_DURATION,
 )
 from .models import SatellitePrediction, TrackingMeasurement
@@ -28,7 +27,7 @@ class TrackingWindow:
     first_sample: int
     sample_count: int
     center_sample_time: float
-    center_code_phase: float
+    center_tow: float
 
 
 def _atmospheric_delay(
@@ -56,7 +55,6 @@ def predict_satellite(
     alpha: NDArray[np.float64],
     beta: NDArray[np.float64],
     day_of_year: int,
-    sample_elapsed: float = 0.0,
 ) -> SatellitePrediction:
     position = state[:3]
     velocity = state[3:6]
@@ -101,15 +99,10 @@ def predict_satellite(
         + clock_drift
         - SPEED_OF_LIGHT * satellite_clock_drift
     )
-    doppler = -GPS_L1_FREQUENCY / SPEED_OF_LIGHT * range_rate
-    code_phase = np.mod(
-        sample_elapsed - pseudorange / SPEED_OF_LIGHT,
-        GPS_CA_CODE_PERIOD,
-    )
+    signal_tow = tow - pseudorange / SPEED_OF_LIGHT
     return SatellitePrediction(
-        pseudorange=float(pseudorange),
-        doppler=float(doppler),
-        code_phase=float(code_phase),
+        tow=float(signal_tow),
+        range_rate=float(range_rate),
         unit_los=unit_los,
         elevation=float(elevation),
     )
@@ -117,13 +110,13 @@ def predict_satellite(
 
 def bit_aligned_tracking_window(
     desired_sample_time: float,
-    desired_tow: float,
     prediction: SatellitePrediction,
     sample_rate: float,
+    sample_tow_origin: float = 0.0,
 ) -> TrackingWindow:
-    code_time_scale = 1.0 + prediction.doppler / GPS_L1_FREQUENCY
-    transmit_time = desired_tow - prediction.pseudorange / SPEED_OF_LIGHT
-    bit_phase = np.mod(transmit_time, TRACKING_CORRELATION_DURATION)
+    code_time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
+    sample_tow = prediction.tow - sample_tow_origin
+    bit_phase = np.mod(sample_tow, TRACKING_CORRELATION_DURATION)
     edge_time = desired_sample_time - bit_phase / code_time_scale
     next_edge_time = edge_time + TRACKING_CORRELATION_DURATION / code_time_scale
     first_sample = ceil(edge_time * sample_rate - 1.0e-9)
@@ -132,16 +125,15 @@ def bit_aligned_tracking_window(
     if sample_count < 2:
         raise ValueError("sample rate is too low for 20 ms tracking correlation")
     center_sample_time = (first_sample + sample_count // 2) / sample_rate
-    center_code_phase = np.mod(
-        prediction.code_phase
-        + (center_sample_time - desired_sample_time) * code_time_scale,
-        GPS_CA_CODE_PERIOD,
+    center_tow = (
+        prediction.tow
+        + (center_sample_time - desired_sample_time) * code_time_scale
     )
     return TrackingWindow(
         first_sample=first_sample,
         sample_count=sample_count,
         center_sample_time=center_sample_time,
-        center_code_phase=float(center_code_phase),
+        center_tow=float(center_tow),
     )
 
 
@@ -151,7 +143,7 @@ def project_measurement_to_sample_time(
     window: TrackingWindow,
     sample_time: float,
 ) -> TrackingMeasurement:
-    code_time_scale = 1.0 + prediction.doppler / GPS_L1_FREQUENCY
+    code_time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
     projected_code_phase = np.mod(
         measurement.code_phase
         + (sample_time - window.center_sample_time) * code_time_scale,
