@@ -5,6 +5,7 @@ from .codes import gps_l1_ca
 from .constants import (
     CODE_TAP_OFFSETS,
     DOPPLER_OFFSETS,
+    DOPPLER_PREINTEGRATION_DURATION,
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_LENGTH,
     GPS_CA_CODE_PERIOD,
@@ -67,6 +68,38 @@ def _detection_threshold(hypothesis_count: int) -> float:
     return float(np.sqrt(-2.0 * np.log(-np.expm1(log_no_hit))))
 
 
+def _doppler_preintegration_sample_count(
+    sample_rate: float,
+    duration: float,
+) -> int:
+    if not np.isfinite(sample_rate) or sample_rate <= 0.0:
+        raise ValueError("sample rate must be finite and positive")
+    if not np.isfinite(duration) or duration < 0.0:
+        raise ValueError("Doppler pre-integration duration must be finite and non-negative")
+    maximum_duration = 0.5 / float(np.max(np.abs(DOPPLER_OFFSETS)))
+    if duration >= maximum_duration:
+        raise ValueError("Doppler pre-integration duration must be below 5 ms")
+    block_samples = max(1, round(sample_rate * duration))
+    if block_samples > 1 and block_samples / sample_rate >= maximum_duration:
+        raise ValueError("rounded Doppler pre-integration duration must be below 5 ms")
+    return block_samples
+
+
+def _preintegrate_doppler(
+    despread: NDArray[np.complex64],
+    relative_time: NDArray[np.float64],
+    block_samples: int,
+) -> tuple[NDArray[np.complex64], NDArray[np.float64]]:
+    if block_samples == 1:
+        return despread, relative_time
+    starts = np.arange(0, despread.size, block_samples, dtype=np.intp)
+    integrated = np.add.reduceat(despread, starts, dtype=np.complex64)
+    ends = np.minimum(starts + block_samples, despread.size) - 1
+    # Include a short final block at its own sample-time midpoint.
+    midpoints = 0.5 * (relative_time[starts] + relative_time[ends])
+    return integrated, midpoints
+
+
 def correlate_tracking_window(
     samples: NDArray[np.float32],
     sample_rate: float,
@@ -77,11 +110,18 @@ def correlate_tracking_window(
     retain_correlations: bool = False,
     sample_tow_origin: float = 0.0,
     predicted_doppler_rate: float = 0.0,
+    *,
+    doppler_preintegration_duration: float = DOPPLER_PREINTEGRATION_DURATION,
 ) -> TrackingMeasurement:
     """Measure code phase and Doppler over one bit-aligned sample interval."""
     sample_count = samples.size
     if sample_count < 2:
         raise ValueError("tracking correlation needs at least two samples")
+    block_samples = _doppler_preintegration_sample_count(
+        sample_rate, doppler_preintegration_duration
+    )
+    if block_samples >= sample_count:
+        raise ValueError("Doppler pre-integration needs at least two blocks")
 
     satellite_code = gps_l1_ca(prn)[0]
     replica_code_phase = np.mod(
@@ -127,14 +167,21 @@ def correlate_tracking_window(
 
     prompt_data = extended_baseband
     prompt_code = tap_code(0)
-    doppler_phase_rate = 1j * 2.0 * np.pi * baseband_time
 
     code_correlation = np.empty(CODE_TAP_OFFSETS.size, dtype=np.float32)
     for index, tap in enumerate(CODE_TAP_OFFSETS):
         code_correlation[index] = abs(np.dot(prompt_data, tap_code(int(tap))))
 
+    noise_correlation = np.empty(NOISE_TAP_OFFSETS.size, dtype=np.float32)
+    for index, tap in enumerate(NOISE_TAP_OFFSETS):
+        noise_correlation[index] = abs(np.dot(prompt_data, tap_code(int(tap))))
+
+    prompt_data *= prompt_code
+    despread, doppler_time = _preintegrate_doppler(
+        prompt_data, baseband_time, block_samples
+    )
+    doppler_phase_rate = 1j * 2.0 * np.pi * doppler_time
     doppler_correlation = np.empty(DOPPLER_OFFSETS.size, dtype=np.float32)
-    despread = prompt_data * prompt_code
     mixer = np.exp(
         float(DOPPLER_OFFSETS[0]) * doppler_phase_rate
     ).astype(np.complex64)
@@ -146,9 +193,6 @@ def correlate_tracking_window(
         mixer *= mixer_step
         doppler_correlation[index] = abs(np.dot(despread, mixer))
 
-    noise_correlation = np.empty(NOISE_TAP_OFFSETS.size, dtype=np.float32)
-    for index, tap in enumerate(NOISE_TAP_OFFSETS):
-        noise_correlation[index] = abs(np.dot(prompt_data, tap_code(int(tap))))
     post_correlation_sigma = float(
         np.median(noise_correlation) / np.sqrt(2.0 * np.log(2.0))
     )

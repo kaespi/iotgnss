@@ -6,10 +6,14 @@ from pathlib import Path
 import numpy as np
 
 from .constants import (
+    DOPPLER_PREINTEGRATION_DURATION,
     GPS_L1_FREQUENCY,
     TRACKING_CORRELATION_DURATION,
 )
-from .correlation import correlate_tracking_window
+from .correlation import (
+    _doppler_preintegration_sample_count,
+    correlate_tracking_window,
+)
 from .io import load_samples_sxnsr_at_sample
 from .kalman import EkfState, propagate_ekf, update_ekf
 from .models import SnapshotSolution, TrackingEpoch, TrackingResult
@@ -58,6 +62,7 @@ def _validate_tracking_request(
     duration: float,
     update_interval: float,
     initial: SnapshotSolution,
+    doppler_preintegration_duration: float,
 ) -> None:
     if not np.isfinite(duration) or duration < 0.0:
         raise ValueError("tracking duration must be finite and non-negative")
@@ -71,6 +76,7 @@ def _validate_tracking_request(
         raise ValueError("initial solution contains no tracked satellites")
     if round(sample_rate * TRACKING_CORRELATION_DURATION) < 2:
         raise ValueError("sample rate is too low for 20 ms tracking correlation")
+    _doppler_preintegration_sample_count(sample_rate, doppler_preintegration_duration)
 
 
 def track_vector(
@@ -83,6 +89,8 @@ def track_vector(
     update_interval: float = 0.1,
     retain_correlations: bool = False,
     progress_callback: ProgressCallback | None = None,
+    *,
+    doppler_preintegration_duration: float = DOPPLER_PREINTEGRATION_DURATION,
 ) -> TrackingResult:
     """Run streaming vector tracking from a snapshot-derived initial fix."""
     _validate_tracking_request(
@@ -91,6 +99,7 @@ def track_vector(
         duration,
         update_interval,
         initial,
+        doppler_preintegration_duration,
     )
     if duration == 0.0:
         return TrackingResult(initial, initial_sample_time, ())
@@ -177,6 +186,7 @@ def track_vector(
                         / SPEED_OF_LIGHT
                         * prediction.range_acceleration
                     ),
+                    doppler_preintegration_duration=doppler_preintegration_duration,
                 )
                 for ephemeris, prediction, window, buffer_start, buffer_end in zip(
                     initial.ephemerides,

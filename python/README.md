@@ -55,6 +55,7 @@ python\.venv\Scripts\python.exe python\run_receiver.py `
   --duration 0.02 `
   --tracking-duration 100 `
   --update-interval 0.1 `
+  --doppler-preintegration-duration 0.0001 `
   --tracking-output python\tracking_solutions.csv `
   --tracking-geojson python\tracking_trajectory.geojson `
   --plot-tracking python\tracking_plots
@@ -80,6 +81,28 @@ and phase calculations. The Doppler search despreads the prompt signal once
 and advances across its uniformly spaced bins with a complex mixer recurrence,
 reset at each window. Code replicas are converted once per window and shared
 as views by all code/noise taps.
+
+The Doppler search pre-integrates the prompt-despread signal after removing
+the predicted carrier frequency and Doppler rate. By default, each block spans
+0.1 ms (2048 samples at 20.48 MHz), reducing a 20 ms Doppler search to about
+200 complex samples. A single NumPy reduction sums the blocks without padding;
+any short final block is retained at its own sample-time midpoint. Code/noise
+taps still use every original sample, and the 41-bin Doppler grid is unchanged.
+
+`--doppler-preintegration-duration` sets the block duration in seconds, rounded
+to the nearest whole sample (at least one). Use `--no-preintegration` to
+disable it from the command line, or set the duration to `0`. If both CLI
+options are provided, `--no-preintegration` takes precedence. Python callers
+can pass a duration of `0` as `doppler_preintegration_duration` to
+`VectorReceiver.track`, `track_vector`, or `correlate_tracking_window`.
+Durations must be finite, non-negative and below 5 ms, including after
+rounding, to keep the +/-100 Hz residual search below the reduced-rate Nyquist
+limit. A correlation window must contain at least two blocks.
+
+Block-midpoint mixing approximates the full-rate residual-frequency rotation.
+Larger blocks increase attenuation and may change Doppler estimates, C/N0 or
+detection decisions; at 0.1 ms, the ideal coherent amplitude loss at a 100 Hz
+residual is approximately 0.0014 dB.
 
 The vector navigation EKF estimates ECEF position, ECEF velocity, receiver
 clock bias and receiver clock drift at 10 Hz by default. A failed PRN

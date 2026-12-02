@@ -13,7 +13,12 @@ from vector_receiver.constants import (
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_PERIOD,
 )
-from vector_receiver.correlation import _code_samples, correlate_tracking_window
+from vector_receiver.correlation import (
+    _code_samples,
+    _preintegrate_doppler,
+    correlate_tracking_window,
+)
+from vector_receiver.cli import _create_parser
 from vector_receiver.initialization import initialize_snapshot
 from vector_receiver.io import load_samples_sxnsr
 from vector_receiver.models import (
@@ -247,8 +252,10 @@ def test_tracking_code_samples_include_doppler_rate() -> None:
 
 
 @pytest.mark.parametrize("residual_doppler", [-87.0, 37.0])
+@pytest.mark.parametrize("preintegration_duration", [0.0, 0.0001, 0.00013])
 def test_tracking_doppler_grid_matches_direct_mixing(
     residual_doppler: float,
+    preintegration_duration: float,
 ) -> None:
     sample_rate = 20_480_000.0
     sample_count = round(0.02 * sample_rate)
@@ -284,6 +291,7 @@ def test_tracking_doppler_grid_matches_direct_mixing(
         predicted_doppler,
         retain_correlations=True,
         predicted_doppler_rate=predicted_doppler_rate,
+        doppler_preintegration_duration=preintegration_duration,
     )
 
     baseband = samples.astype(np.complex64)
@@ -308,9 +316,85 @@ def test_tracking_doppler_grid_matches_direct_mixing(
         measurement.doppler_correlation,
         expected,
         rtol=5.0e-5,
-        atol=float(expected.max()) * 5.0e-6,
+        atol=float(expected.max())
+        * (5.0e-6 if preintegration_duration == 0.0 else 1.0e-3),
     )
     assert measurement.valid
+    assert abs(measurement.doppler - predicted_doppler - residual_doppler) < 1.0
+    if preintegration_duration > 0.0:
+        full_rate = correlate_tracking_window(
+            samples,
+            sample_rate,
+            intermediate_frequency,
+            7,
+            predicted_tow,
+            predicted_doppler,
+            retain_correlations=True,
+            predicted_doppler_rate=predicted_doppler_rate,
+            doppler_preintegration_duration=0.0,
+        )
+        assert measurement.code_correlation is not None
+        assert full_rate.code_correlation is not None
+        np.testing.assert_array_equal(
+            measurement.code_correlation, full_rate.code_correlation
+        )
+
+
+def test_doppler_preintegration_retains_short_final_block() -> None:
+    values = np.arange(7, dtype=np.float32)
+    despread = (values + 1j * values).astype(np.complex64)
+    relative_time = (np.arange(7, dtype=np.float64) - 3) / 20_480_000.0
+
+    integrated, midpoints = _preintegrate_doppler(despread, relative_time, 3)
+
+    np.testing.assert_array_equal(integrated, [3.0 + 3.0j, 12.0 + 12.0j, 6.0 + 6.0j])
+    np.testing.assert_allclose(midpoints, np.array([-2.0, 1.0, 3.0]) / 20_480_000.0)
+
+
+@pytest.mark.parametrize("duration", [-0.0001, np.nan, np.inf, 0.005, 0.004999999])
+def test_tracking_rejects_invalid_doppler_preintegration(duration: float) -> None:
+    with pytest.raises(ValueError, match="Doppler pre-integration duration"):
+        correlate_tracking_window(
+            np.ones(10, dtype=np.float32),
+            20_480_000.0,
+            5_499_998.47412109,
+            7,
+            0.0004,
+            1_250.0,
+            doppler_preintegration_duration=duration,
+        )
+
+
+def test_tracking_rejects_preintegration_longer_than_sample_window() -> None:
+    with pytest.raises(ValueError, match="at least two blocks"):
+        correlate_tracking_window(
+            np.ones(2048, dtype=np.float32),
+            20_480_000.0,
+            5_499_998.47412109,
+            7,
+            0.0004,
+            1_250.0,
+            doppler_preintegration_duration=0.0001,
+        )
+
+
+def test_cli_can_explicitly_disable_preintegration() -> None:
+    parser = _create_parser()
+
+    default_args = parser.parse_args([])
+    disabled_args = parser.parse_args(["--no-preintegration"])
+    combined_args = parser.parse_args(
+        [
+            "--no-preintegration",
+            "--doppler-preintegration-duration",
+            "0.0002",
+        ]
+    )
+
+    assert default_args.doppler_preintegration_duration == 0.0001
+    assert not default_args.no_preintegration
+    assert disabled_args.no_preintegration
+    assert combined_args.no_preintegration
 
 
 def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:

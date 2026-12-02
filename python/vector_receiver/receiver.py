@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from .constants import DOPPLER_PREINTEGRATION_DURATION
 from .initialization import initialize_snapshot
 from .models import SnapshotSolution, TrackingResult
 from .tracking import ProgressCallback, track_vector
@@ -43,6 +44,8 @@ class VectorReceiver:
         update_interval: float = 0.1,
         retain_correlations: bool = False,
         progress_callback: ProgressCallback | None = None,
+        *,
+        doppler_preintegration_duration: float = DOPPLER_PREINTEGRATION_DURATION,
     ) -> TrackingResult:
         return track_vector(
             sample_file,
@@ -54,4 +57,5 @@ class VectorReceiver:
             update_interval,
             retain_correlations,
             progress_callback,
+            doppler_preintegration_duration=doppler_preintegration_duration,
         )

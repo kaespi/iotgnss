@@ -3,7 +3,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .constants import TRACKING_CORRELATION_DURATION
+from .constants import (
+    DOPPLER_PREINTEGRATION_DURATION,
+    TRACKING_CORRELATION_DURATION,
+)
 from .io import load_samples_sxnsr
 from .navigation import SPEED_OF_LIGHT, ecef_to_geodetic
 from .output import save_tracking_geojson, save_tracking_solutions
@@ -69,6 +72,17 @@ def _create_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.1,
         help="navigation update interval in seconds (default: 0.1)",
+    )
+    parser.add_argument(
+        "--doppler-preintegration-duration",
+        type=float,
+        default=DOPPLER_PREINTEGRATION_DURATION,
+        help="Doppler pre-integration in seconds (default: 0.0001; 0 disables)",
+    )
+    parser.add_argument(
+        "--no-preintegration",
+        action="store_true",
+        help="disable Doppler pre-integration",
     )
     parser.add_argument("--tow", type=float, default=391_558.1)
     parser.add_argument(
@@ -166,6 +180,11 @@ def main() -> None:
         args.update_interval,
         retain_correlations=args.plot_tracking is not None,
         progress_callback=_report_progress,
+        doppler_preintegration_duration=(
+            0.0
+            if args.no_preintegration
+            else args.doppler_preintegration_duration
+        ),
     )
     if not tracking.epochs:
         raise RuntimeError("tracking duration produced no navigation epochs")
