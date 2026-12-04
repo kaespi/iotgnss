@@ -50,7 +50,7 @@ def _field(line: str, index: int) -> float:
 
 
 def parse_rinex_navigation(
-    filename: str | Path, prns: NDArray[np.int16] | list[int], tow: float
+    filename: str | Path, prns: NDArray[np.int16] | list[int] | None, tow: float
 ) -> tuple[list[Ephemeris], int, NDArray[np.float64], NDArray[np.float64]]:
     lines = Path(filename).read_text(encoding="ascii").splitlines()
     version = _rinex_float(lines[0][:9])
@@ -69,7 +69,8 @@ def parse_rinex_navigation(
             data_start = index + 1
             break
 
-    candidates: dict[int, list[Ephemeris]] = {int(prn): [] for prn in prns}
+    requested_prns = None if prns is None else [int(prn) for prn in np.asarray(prns, dtype=int)]
+    candidates: dict[int, list[Ephemeris]] = {} if requested_prns is None else {prn: [] for prn in requested_prns}
     line_index = data_start
     while line_index + 7 < len(lines):
         header = lines[line_index]
@@ -114,15 +115,19 @@ def parse_rinex_navigation(
         except (ValueError, IndexError):
             line_index += 1
             continue
-        if satellite in candidates:
-            candidates[satellite].append(ephemeris)
+        if requested_prns is None or satellite in candidates:
+            candidates.setdefault(satellite, []).append(ephemeris)
         line_index += 8
 
     selected: list[Ephemeris] = []
-    for prn in np.asarray(prns, dtype=int):
-        future = [entry for entry in candidates[int(prn)] if entry.t_oe > tow]
+    selected_prns = list(candidates) if requested_prns is None else requested_prns
+    for prn in selected_prns:
+        entries = candidates[prn]
+        future = [entry for entry in entries if entry.t_oe > tow]
         if future:
             selected.append(min(future, key=lambda entry: entry.t_oe))
+        elif entries:
+            selected.append(max(entries, key=lambda entry: entry.t_oe))
     day_of_year = selected[0].day_of_year if selected else 0
     return selected, day_of_year, alpha, beta
 

@@ -43,8 +43,8 @@ def _validate_tracking_request(
         raise ValueError("sample rate must be finite and positive")
     if not np.isfinite(intermediate_frequency):
         raise ValueError("intermediate frequency must be finite")
-    if not initial.ephemerides:
-        raise ValueError("initial solution contains no tracked satellites")
+    if not initial.tracking_ephemerides:
+        raise ValueError("initial solution contains no tracking ephemerides")
     if round(sample_rate * TRACKING_CORRELATION_DURATION) < 2:
         raise ValueError("sample rate is too low for 20 ms tracking correlation")
     settings.correlation.block_sample_count(sample_rate)
@@ -87,7 +87,9 @@ def track_vector(
     epochs: list[TrackingEpoch] = []
     previous_tow = initial.tow
     sample_tow_origin = initial.tow - initial_sample_time
-    worker_count = min(len(initial.ephemerides), os.cpu_count() or 1, 8)
+    tracking_ephemerides = initial.tracking_ephemerides
+    elevation_mask = np.deg2rad(settings.elevation_mask_degrees)
+    worker_count = min(len(tracking_ephemerides), os.cpu_count() or 1, 8)
 
     with ThreadPoolExecutor(max_workers=worker_count) as executor:
         for epoch_index in range(1, epoch_count + 1):
@@ -100,10 +102,31 @@ def track_vector(
             sample_time = epoch_sample / sample_rate
             tow = initial.tow + sample_time - initial_sample_time
             propagate_ekf(state, tow - previous_tow)
-            predictions = [
+            candidate_predictions = [
                 predict_satellite(state.value, tow, ephemeris, initial.alpha, initial.beta, initial.day_of_year)
-                for ephemeris in initial.ephemerides
+                for ephemeris in tracking_ephemerides
             ]
+            visible = [
+                (ephemeris, prediction)
+                for ephemeris, prediction in zip(tracking_ephemerides, candidate_predictions)
+                if prediction.elevation >= elevation_mask
+            ]
+            visible_ephemerides = [entry[0] for entry in visible]
+            predictions = [entry[1] for entry in visible]
+            if not predictions:
+                epochs.append(
+                    TrackingEpoch(
+                        sample_time=sample_time,
+                        tow=tow,
+                        position=state.value[:3].copy(),
+                        velocity=state.value[3:6].copy(),
+                        clock_bias=float(state.value[6]),
+                        clock_drift=float(state.value[7]),
+                        measurements=(),
+                    )
+                )
+                previous_tow = tow
+                continue
             windows = [
                 bit_aligned_tracking_window(sample_time, prediction, sample_rate, sample_tow_origin=sample_tow_origin)
                 for prediction in predictions
@@ -134,7 +157,7 @@ def track_vector(
                     settings=settings.correlation,
                 )
                 for ephemeris, prediction, window, buffer_start, buffer_end in zip(
-                    initial.ephemerides, predictions, windows, buffer_starts, buffer_ends
+                    visible_ephemerides, predictions, windows, buffer_starts, buffer_ends
                 )
             ]
             measurements = [

@@ -1,6 +1,7 @@
 import json
 from math import ceil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import numpy as np
@@ -13,6 +14,7 @@ from vector_receiver.correlation import _code_samples, _preintegrate_doppler, co
 from vector_receiver.cli import _create_parser
 from vector_receiver.initialization import initialize_snapshot
 from vector_receiver.io import load_samples_sxnsr
+from vector_receiver.kalman import EkfState, update_ekf
 from vector_receiver.models import (
     SatellitePrediction,
     SnapshotSolution,
@@ -23,7 +25,12 @@ from vector_receiver.models import (
 from vector_receiver.navigation import SPEED_OF_LIGHT, parse_rinex_navigation
 from vector_receiver.output import save_tracking_geojson
 from vector_receiver.plotting import save_acquisition_plots, save_tracking_plots
-from vector_receiver.prediction import bit_aligned_tracking_window, project_measurement_to_sample_time
+from vector_receiver.prediction import (
+    TrackingWindow,
+    bit_aligned_tracking_window,
+    predict_satellite,
+    project_measurement_to_sample_time,
+)
 from vector_receiver.receiver import VectorReceiver
 from vector_receiver.settings import CorrelationSettings, ReceiverSettings, TrackingSettings
 from vector_receiver.tracking import track_vector
@@ -46,8 +53,11 @@ def test_settings_validate_and_freeze_configuration() -> None:
         ReceiverSettings(0.0, 5_499_998.0, NAVIGATION, REFERENCE_POSITION)
     with pytest.raises(ValueError, match="update interval"):
         TrackingSettings(update_interval=np.nan)
+    with pytest.raises(ValueError, match="elevation mask"):
+        TrackingSettings(elevation_mask_degrees=91.0)
     with pytest.raises(ValueError, match="Doppler pre-integration duration"):
         CorrelationSettings(doppler_preintegration_duration=0.01)
+    assert TrackingSettings().elevation_mask_degrees == 5.0
 
 
 def test_vector_receiver_accepts_focused_settings() -> None:
@@ -89,6 +99,13 @@ def test_rinex_navigation_values() -> None:
     np.testing.assert_allclose(beta, [131100.0, -131100.0, 65540.0, -262100.0])
 
 
+def test_rinex_navigation_can_select_all_satellites() -> None:
+    ephemerides, _, _, _ = parse_rinex_navigation(NAVIGATION, None, 391_558.1)
+
+    assert len(ephemerides) > 20
+    assert len({ephemeris.prn for ephemeris in ephemerides}) == len(ephemerides)
+
+
 def test_flight_recording_position_and_velocity() -> None:
     samples = load_samples_sxnsr(STREAM, 20_480_000.0)
     solution = initialize_snapshot(samples, 20_480_000.0, 5_499_998.47412109, 391_558.1, REFERENCE_POSITION, NAVIGATION)
@@ -123,8 +140,98 @@ def test_tracking_pulls_snapshot_position_in_on_first_epoch() -> None:
     )
 
     first_epoch = tracking.epochs[0]
-    assert sum(measurement.valid for measurement in first_epoch.measurements) == len(solution.ephemerides)
+    assert solution.navigation_ephemerides is not None
+    state = np.concatenate(
+        (solution.position, solution.velocity, np.array([solution.clock_bias, solution.clock_drift]))
+    )
+    visible_prns = {
+        ephemeris.prn
+        for ephemeris in solution.tracking_ephemerides
+        if predict_satellite(
+            state,
+            solution.tow + first_epoch.sample_time,
+            ephemeris,
+            solution.alpha,
+            solution.beta,
+            solution.day_of_year,
+        ).elevation
+        >= np.deg2rad(TrackingSettings().elevation_mask_degrees)
+    }
+    assert {measurement.prn for measurement in first_epoch.measurements} == visible_prns
+    assert len(solution.navigation_ephemerides) > len(solution.ephemerides)
     assert np.linalg.norm(first_epoch.position - REFERENCE_POSITION) < 50.0
+
+
+def test_tracking_includes_visible_non_acquired_ephemerides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sample_file = tmp_path / "samples.stream"
+    sample_file.write_bytes(b"\x00")
+    ephemerides = [SimpleNamespace(prn=1), SimpleNamespace(prn=2)]
+    initial = cast(
+        SnapshotSolution,
+        SimpleNamespace(
+            tow=0.0,
+            position=np.zeros(3, dtype=np.float64),
+            velocity=np.zeros(3, dtype=np.float64),
+            clock_bias=0.0,
+            clock_drift=0.0,
+            ephemerides=ephemerides[:1],
+            tracking_ephemerides=ephemerides,
+            alpha=np.zeros(4),
+            beta=np.zeros(4),
+            day_of_year=1,
+        ),
+    )
+
+    def predict(_state, _tow, ephemeris, _alpha, _beta, _day_of_year):
+        return SatellitePrediction(
+            tow=0.0,
+            range_rate=0.0,
+            unit_los=np.array([1.0, 0.0, 0.0]),
+            elevation=np.deg2rad(10.0 if ephemeris.prn == 2 else 30.0),
+        )
+
+    def correlate(_samples, _sample_rate, _frequency, prn, *_args, **_kwargs):
+        return TrackingMeasurement(prn, 0.0, 0.0, 40.0, 20.0, True)
+
+    monkeypatch.setattr("vector_receiver.tracking.predict_satellite", predict)
+    monkeypatch.setattr(
+        "vector_receiver.tracking.bit_aligned_tracking_window", lambda *_args, **_kwargs: TrackingWindow(0, 2, 0.0, 0.0)
+    )
+    monkeypatch.setattr(
+        "vector_receiver.tracking.load_samples_sxnsr_at_sample",
+        lambda _filename, _start, count: np.zeros(count, dtype=np.float32),
+    )
+    monkeypatch.setattr("vector_receiver.tracking.correlate_tracking_window", correlate)
+
+    result = track_vector(sample_file, 100.0, 0.0, initial, 0.0, 0.02, settings=TrackingSettings(update_interval=0.02))
+    masked_result = track_vector(
+        sample_file,
+        100.0,
+        0.0,
+        initial,
+        0.0,
+        0.02,
+        settings=TrackingSettings(update_interval=0.02, elevation_mask_degrees=20.0),
+    )
+
+    assert {measurement.prn for measurement in result.epochs[0].measurements} == {1, 2}
+    assert {measurement.prn for measurement in masked_result.epochs[0].measurements} == {1}
+
+
+def test_ekf_weights_measurements_by_cn0() -> None:
+    prediction = SatellitePrediction(tow=0.0, range_rate=0.0, unit_los=np.array([1.0, 0.0, 0.0]), elevation=np.pi / 4.0)
+    code_phase = GPS_CA_CODE_PERIOD - 1.0e-6
+    initial_covariance = np.diag([1.0e6, 1.0e6, 1.0e6, 1.0e4, 1.0e4, 1.0e4, 1.0e6, 1.0e4])
+
+    updates = []
+    for cn0 in (30.0, 50.0):
+        state = EkfState(np.zeros(8, dtype=np.float64), initial_covariance.copy())
+        measurement = TrackingMeasurement(7, code_phase, 10.0, cn0, 100.0, True)
+        update_ekf(state, [prediction], [measurement], 20_480_000.0)
+        updates.append(state)
+
+    assert abs(updates[1].value[0]) > abs(updates[0].value[0])
+    assert updates[1].covariance[0, 0] < updates[0].covariance[0, 0]
 
 
 def test_flight_recording_acquisition_rejects_noise_peaks() -> None:
@@ -401,6 +508,7 @@ def test_cli_can_explicitly_disable_preintegration() -> None:
     assert not default_args.no_preintegration
     assert disabled_args.no_preintegration
     assert combined_args.no_preintegration
+    assert not any(action.dest == "elevation_mask_degrees" for action in parser._actions)
 
 
 def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:

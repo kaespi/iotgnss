@@ -21,6 +21,13 @@ class SnapshotSolution:
     alpha: NDArray[np.float64]
     beta: NDArray[np.float64]
     day_of_year: int
+    navigation_ephemerides: list[Ephemeris] | None = None
+
+    @property
+    def tracking_ephemerides(self) -> list[Ephemeris]:
+        if self.navigation_ephemerides is not None:
+            return self.navigation_ephemerides
+        return self.ephemerides
 
 
 InitialReceiverSolution = SnapshotSolution
@@ -66,4 +73,13 @@ class TrackingResult:
 
     @property
     def prns(self) -> NDArray[np.int16]:
-        return np.asarray([entry.prn for entry in self.initial.ephemerides], dtype=np.int16)
+        seen: set[int] = set()
+        prns: list[int] = []
+        for epoch in self.epochs:
+            for measurement in epoch.measurements:
+                if measurement.prn not in seen:
+                    seen.add(measurement.prn)
+                    prns.append(measurement.prn)
+        if not prns:
+            prns = [entry.prn for entry in self.initial.tracking_ephemerides]
+        return np.asarray(prns, dtype=np.int16)

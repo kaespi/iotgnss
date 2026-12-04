@@ -78,7 +78,16 @@ python\.venv\Scripts\python.exe python\run_receiver.py `
   --plot-tracking python\tracking_plots
 ```
 
-At each navigation epoch, each PRN independently uses the 20 ms interval
+Snapshot acquisition still determines the initial PVT from the acquired
+satellites. The receiver also retains the ephemerides for every satellite in
+the RINEX navigation file and, at each navigation epoch, predicts and
+correlates every satellite at or above the elevation mask. The mask defaults
+to 5 degrees and is configured in Python with
+`TrackingSettings(elevation_mask_degrees=...)`; it is intentionally not a
+command-line option. Satellites crossing the mask enter or leave the channel
+set as their predicted elevation changes.
+
+At each navigation epoch, each visible PRN independently uses the 20 ms interval
 which starts on the predicted navigation-bit/code edge at or preceding the
 requested solution time. All code/noise taps correlate that same sample
 interval; each tap moves the spreading-code replica instead of shifting the
@@ -122,14 +131,17 @@ detection decisions; at 0.1 ms, the ideal coherent amplitude loss at a 100 Hz
 residual is approximately 0.0014 dB.
 
 The vector navigation EKF estimates ECEF position, ECEF velocity, receiver
-clock bias and receiver clock drift at 10 Hz by default. A failed PRN
-correlation is omitted from that epoch while its state continues to be
-predicted. `--update-interval` changes the navigation rate.
+clock bias and receiver clock drift at 10 Hz by default. Its measurement
+covariances are scaled by the measured carrier-to-noise density, so stronger
+satellites carry more weight while weak but detectable newly visible
+satellites remain useful. A failed PRN correlation is omitted from that epoch
+while its state continues to be predicted. `--update-interval` changes the
+navigation rate.
 
 `--tracking-output` writes every state update as CSV. `--tracking-geojson`
 writes the trajectory and all epochs as a WGS84 GeoJSON FeatureCollection,
 suitable for OpenStreetMap/Leaflet and other GIS tools. `--plot-tracking`
-writes one self-contained HTML file per initially acquired satellite with
+writes one self-contained HTML file per satellite tracked above the mask with
 a time slider, forward/backward scrubbing and animated playback of the
 absolute Doppler/code-tap surface. Each satellite uses the same z limits
 and color range for all epochs.

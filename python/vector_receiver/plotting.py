@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 
 from .acquisition import Acquisition
 from .constants import CODE_TAP_OFFSETS, DOPPLER_OFFSETS
-from .models import TrackingResult
+from .models import TrackingEpoch, TrackingMeasurement, TrackingResult
 
 
 def save_acquisition_plots(
@@ -93,20 +93,25 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
     destination = Path(output_directory)
     destination.mkdir(parents=True, exist_ok=True)
     saved: list[Path] = []
-    for channel_index, prn in enumerate(tracking.prns):
+    for prn in tracking.prns:
+        channel_epochs: list[tuple[int, TrackingEpoch, TrackingMeasurement]] = []
         surfaces: list[NDArray[np.float32]] = []
-        for epoch in tracking.epochs:
-            measurement = epoch.measurements[channel_index]
+        for epoch_index, epoch in enumerate(tracking.epochs):
+            measurement = next((entry for entry in epoch.measurements if entry.prn == prn), None)
+            if measurement is None:
+                continue
             code = measurement.code_correlation
             doppler = measurement.doppler_correlation
             assert code is not None and doppler is not None
+            channel_epochs.append((epoch_index, epoch, measurement))
             surfaces.append(np.sqrt(doppler[:, None] * code[None, :], dtype=np.float64).astype(np.float32))
+        if not channel_epochs:
+            continue
         z_min = float(min(np.min(surface) for surface in surfaces))
         z_max = float(max(np.max(surface) for surface in surfaces))
 
         frames: list[go.Frame] = []
-        for epoch_index, epoch in enumerate(tracking.epochs):
-            surface = surfaces[epoch_index]
+        for (epoch_index, _, _), surface in zip(channel_epochs, surfaces):
             frames.append(
                 go.Frame(
                     name=str(epoch_index),
@@ -130,10 +135,10 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
         steps = [
             {
                 "args": [[frame.name], {"mode": "immediate", "frame": {"duration": 0}}],
-                "label": f"{epoch.tow:.3f}",
+                "label": f"{channel_epoch.tow:.3f}",
                 "method": "animate",
             }
-            for frame, epoch in zip(frames, tracking.epochs)
+            for frame, (_, channel_epoch, _) in zip(frames, channel_epochs)
         ]
         figure.update_layout(
             title=f"GPS PRN {int(prn)} vector tracking",

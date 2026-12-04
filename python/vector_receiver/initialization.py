@@ -127,16 +127,18 @@ def initialize_snapshot(
     if len(acquisition) < 4:
         raise RuntimeError(f"Not enough satellites acquired ({len(acquisition)} < 4)")
 
-    all_ephemerides, day_of_year, alpha, beta = parse_rinex_navigation(rinex_navigation, acquisition.prn, tow)
-    if len(all_ephemerides) < 4:
-        raise RuntimeError(f"Not enough ephemerides ({len(all_ephemerides)} < 4)")
+    navigation_ephemerides, day_of_year, alpha, beta = parse_rinex_navigation(rinex_navigation, None, tow)
+    navigation_by_prn = {entry.prn: entry for entry in navigation_ephemerides}
+    acquisition_indices = [index for index, prn in enumerate(acquisition.prn) if int(prn) in navigation_by_prn]
+    acquired_ephemerides = [navigation_by_prn[int(acquisition.prn[index])] for index in acquisition_indices]
+    if len(acquired_ephemerides) < 4:
+        raise RuntimeError(f"Not enough ephemerides ({len(acquired_ephemerides)} < 4)")
 
-    selected_prns = np.array([entry.prn for entry in all_ephemerides], dtype=np.int16)
-    positions = np.searchsorted(acquisition.prn, selected_prns)
+    positions = np.asarray(acquisition_indices, dtype=int)
     result_tow, position, clock_bias, velocity, clock_drift = _robust_coarse_pvt(
         tow,
         initial_position,
-        all_ephemerides,
+        acquired_ephemerides,
         acquisition.code_phase[positions],
         acquisition.ambiguity[positions],
         acquisition.doppler[positions],
@@ -152,8 +154,9 @@ def initialize_snapshot(
         clock_bias=clock_bias,
         clock_drift=clock_drift,
         acquisition=acquisition,
-        ephemerides=all_ephemerides,
+        ephemerides=acquired_ephemerides,
         alpha=alpha,
         beta=beta,
         day_of_year=day_of_year,
+        navigation_ephemerides=navigation_ephemerides,
     )

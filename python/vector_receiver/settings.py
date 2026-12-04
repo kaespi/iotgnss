@@ -88,14 +88,19 @@ class TrackingSettings:
     update_interval: float = 0.1
     retain_correlations: bool = False
     correlation: CorrelationSettings = CorrelationSettings()
+    elevation_mask_degrees: float = 5.0
 
     def __post_init__(self) -> None:
         update_interval = _finite_float(self.update_interval, "update interval")
         if update_interval <= 0.0:
             raise ValueError("update interval must be finite and positive")
+        elevation_mask = _finite_float(self.elevation_mask_degrees, "elevation mask")
+        if not 0.0 <= elevation_mask <= 90.0:
+            raise ValueError("elevation mask must be between 0 and 90 degrees")
         if not isinstance(self.correlation, CorrelationSettings):
             raise TypeError("correlation must be a CorrelationSettings instance")
         object.__setattr__(self, "update_interval", update_interval)
+        object.__setattr__(self, "elevation_mask_degrees", elevation_mask)
 
     @property
     def doppler_preintegration_duration(self) -> float:

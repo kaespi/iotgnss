@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from .constants import GPS_CA_CODE_PERIOD, GPS_L1_FREQUENCY
+from .constants import GPS_CA_CODE_PERIOD, GPS_L1_FREQUENCY, TRACKING_CORRELATION_DURATION
 from .models import SatellitePrediction, TrackingMeasurement
 from .navigation import SPEED_OF_LIGHT
 
@@ -12,6 +12,15 @@ from .navigation import SPEED_OF_LIGHT
 class EkfState:
     value: NDArray[np.float64]
     covariance: NDArray[np.float64]
+
+
+def _correlation_signal_ratio(measurement: TrackingMeasurement) -> float:
+    if np.isfinite(measurement.cn0):
+        carrier_to_noise = 10.0 ** (measurement.cn0 / 10.0)
+        ratio = np.sqrt(2.0 * TRACKING_CORRELATION_DURATION * carrier_to_noise)
+    else:
+        ratio = measurement.peak_ratio
+    return float(max(ratio, np.finfo(np.float64).tiny))
 
 
 def propagate_ekf(state: EkfState, elapsed: float) -> None:
@@ -59,8 +68,10 @@ def update_ekf(
         pseudorange_row[:3] = prediction.unit_los
         pseudorange_row[6] = 1.0
         rows.append(pseudorange_row)
-        ratio = max(measurement.peak_ratio, 1.0)
-        variances.append(max((SPEED_OF_LIGHT / sample_rate / ratio) ** 2, 5.0**2))
+        ratio = _correlation_signal_ratio(measurement)
+        reference_ratio = np.sqrt(2.0 * TRACKING_CORRELATION_DURATION * 10.0 ** (40.0 / 10.0))
+        code_sigma = max(SPEED_OF_LIGHT / sample_rate, 5.0 * reference_ratio) / ratio
+        variances.append(code_sigma**2)
 
         measured_range_rate = -SPEED_OF_LIGHT / GPS_L1_FREQUENCY * measurement.doppler
         residuals.append(measured_range_rate - prediction.range_rate)
@@ -69,7 +80,7 @@ def update_ekf(
         range_rate_row[7] = 1.0
         rows.append(range_rate_row)
         range_rate_sigma = SPEED_OF_LIGHT / GPS_L1_FREQUENCY * 5.0 / ratio
-        variances.append(max(range_rate_sigma**2, 0.01**2))
+        variances.append(range_rate_sigma**2)
 
     observation = np.asarray(rows)
     residual = np.asarray(residuals)
