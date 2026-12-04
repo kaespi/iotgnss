@@ -24,6 +24,8 @@ from vector_receiver.navigation import SPEED_OF_LIGHT, parse_rinex_navigation
 from vector_receiver.output import save_tracking_geojson
 from vector_receiver.plotting import save_acquisition_plots, save_tracking_plots
 from vector_receiver.prediction import bit_aligned_tracking_window, project_measurement_to_sample_time
+from vector_receiver.receiver import VectorReceiver
+from vector_receiver.settings import CorrelationSettings, ReceiverSettings, TrackingSettings
 from vector_receiver.tracking import track_vector
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +34,30 @@ STREAM = TESTDATA / "sxnsr_test_data_flight.stream"
 NAVIGATION = TESTDATA / "sxnsr_test_data_flight.12n"
 REFERENCE_POSITION = np.array([3_839_479.7, 721_777.3, 5_025_349.9])
 REFERENCE_VELOCITY = np.array([18.19, -79.33, -11.43])
+
+
+def test_settings_validate_and_freeze_configuration() -> None:
+    settings = ReceiverSettings(20_480_000.0, 5_499_998.47412109, NAVIGATION, REFERENCE_POSITION)
+
+    np.testing.assert_array_equal(settings.initial_position_array, REFERENCE_POSITION)
+    with pytest.raises(AttributeError):
+        settings.sample_rate = 1.0  # type: ignore[misc]
+    with pytest.raises(ValueError, match="sample rate"):
+        ReceiverSettings(0.0, 5_499_998.0, NAVIGATION, REFERENCE_POSITION)
+    with pytest.raises(ValueError, match="update interval"):
+        TrackingSettings(update_interval=np.nan)
+    with pytest.raises(ValueError, match="Doppler pre-integration duration"):
+        CorrelationSettings(doppler_preintegration_duration=0.01)
+
+
+def test_vector_receiver_accepts_focused_settings() -> None:
+    receiver = VectorReceiver(
+        settings=ReceiverSettings(20_480_000.0, 5_499_998.47412109, NAVIGATION, REFERENCE_POSITION)
+    )
+
+    assert receiver.sample_rate == 20_480_000.0
+    assert receiver.navigation_file == NAVIGATION
+    np.testing.assert_array_equal(receiver.initial_position, REFERENCE_POSITION)
 
 
 def test_two_bit_unpacking() -> None:
@@ -82,12 +108,7 @@ def test_tracking_pulls_snapshot_position_in_on_first_epoch() -> None:
     intermediate_frequency = 5_499_998.47412109
     samples = load_samples_sxnsr(STREAM, sample_rate, 0.02)
     solution = initialize_snapshot(
-        samples,
-        sample_rate,
-        intermediate_frequency,
-        391_558.1,
-        REFERENCE_POSITION,
-        NAVIGATION,
+        samples, sample_rate, intermediate_frequency, 391_558.1, REFERENCE_POSITION, NAVIGATION
     )
 
     tracking = track_vector(
@@ -288,7 +309,7 @@ def test_tracking_doppler_grid_matches_direct_mixing(residual_doppler: float, pr
         predicted_doppler,
         retain_correlations=True,
         predicted_doppler_rate=predicted_doppler_rate,
-        doppler_preintegration_duration=preintegration_duration,
+        settings=CorrelationSettings(preintegration_duration),
     )
 
     baseband = samples.astype(np.complex64)

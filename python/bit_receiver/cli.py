@@ -5,6 +5,7 @@ import numpy as np
 
 from vector_receiver.initialization import initialize_snapshot
 from vector_receiver.io import load_samples_sxnsr
+from vector_receiver.settings import BitTrackingSettings, CorrelationSettings, ReceiverSettings
 
 from .output import resolved_bit_count, save_navigation_bits
 from .plotting import save_bit_plots
@@ -81,31 +82,34 @@ def _create_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = _create_parser().parse_args()
+    receiver_settings = ReceiverSettings(args.sample_rate, args.intermediate_frequency, args.nav, args.initial_ecef)
     samples = load_samples_sxnsr(args.samples, args.sample_rate, args.acquisition_duration, offset=args.offset)
     initial_sample_time = int(args.sample_rate * args.offset) / args.sample_rate
     initial = initialize_snapshot(
         samples,
-        args.sample_rate,
-        args.intermediate_frequency,
+        receiver_settings.sample_rate,
+        receiver_settings.intermediate_frequency,
         args.tow + initial_sample_time,
-        args.initial_ecef,
-        args.nav,
+        receiver_settings.initial_position_array,
+        receiver_settings.navigation_file,
     )
     print(f"acquired PRNs: {', '.join(map(str, initial.acquisition.prn))}")
     result = track_navigation_bits(
         args.samples,
-        args.sample_rate,
-        args.intermediate_frequency,
+        receiver_settings.sample_rate,
+        receiver_settings.intermediate_frequency,
         initial,
         initial_sample_time,
         args.duration,
-        args.minimum_cn0,
-        args.polarity,
         progress_callback=lambda channel, bit, channels: (
             print(f"channel {channel + 1}/{channels}: {bit} bits") if bit % 50 == 0 else None
         ),
-        doppler_preintegration_duration=args.doppler_preintegration_duration,
-        minimum_phase_confidence=args.minimum_phase_confidence,
+        settings=BitTrackingSettings(
+            minimum_cn0=args.minimum_cn0,
+            polarity=args.polarity,
+            correlation=CorrelationSettings(args.doppler_preintegration_duration),
+            minimum_phase_confidence=args.minimum_phase_confidence,
+        ),
     )
     bit_files = save_navigation_bits(result, args.output)
     plot_files = save_bit_plots(result, args.plots)

@@ -5,7 +5,6 @@ from .codes import gps_l1_ca
 from .constants import (
     CODE_TAP_OFFSETS,
     DOPPLER_OFFSETS,
-    DOPPLER_PREINTEGRATION_DURATION,
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_LENGTH,
     GPS_CA_CODE_PERIOD,
@@ -14,6 +13,7 @@ from .constants import (
     NOISE_TAP_OFFSETS,
 )
 from .models import TrackingMeasurement
+from .settings import CorrelationSettings, resolve_correlation_settings
 
 
 def _interpolate_peak(values: NDArray[np.float32], coordinates: NDArray[np.float32]) -> tuple[float, float]:
@@ -62,17 +62,7 @@ def _detection_threshold(hypothesis_count: int) -> float:
 
 
 def _doppler_preintegration_sample_count(sample_rate: float, duration: float) -> int:
-    if not np.isfinite(sample_rate) or sample_rate <= 0.0:
-        raise ValueError("sample rate must be finite and positive")
-    if not np.isfinite(duration) or duration < 0.0:
-        raise ValueError("Doppler pre-integration duration must be finite and non-negative")
-    maximum_duration = 0.5 / float(np.max(np.abs(DOPPLER_OFFSETS)))
-    if duration >= maximum_duration:
-        raise ValueError("Doppler pre-integration duration must be below 5 ms")
-    block_samples = max(1, round(sample_rate * duration))
-    if block_samples > 1 and block_samples / sample_rate >= maximum_duration:
-        raise ValueError("rounded Doppler pre-integration duration must be below 5 ms")
-    return block_samples
+    return CorrelationSettings(duration).block_sample_count(sample_rate)
 
 
 def _preintegrate_doppler(
@@ -99,21 +89,20 @@ def correlate_tracking_window(
     sample_tow_origin: float = 0.0,
     predicted_doppler_rate: float = 0.0,
     *,
-    doppler_preintegration_duration: float = DOPPLER_PREINTEGRATION_DURATION,
+    doppler_preintegration_duration: float | None = None,
+    settings: CorrelationSettings | None = None,
 ) -> TrackingMeasurement:
     """Measure code phase and Doppler over one bit-aligned sample interval."""
     sample_count = samples.size
     if sample_count < 2:
         raise ValueError("tracking correlation needs at least two samples")
-    block_samples = _doppler_preintegration_sample_count(sample_rate, doppler_preintegration_duration)
+    correlation_settings = resolve_correlation_settings(settings, doppler_preintegration_duration)
+    block_samples = correlation_settings.block_sample_count(sample_rate)
     if block_samples >= sample_count:
         raise ValueError("Doppler pre-integration duration needs at least two blocks")
 
     satellite_code = gps_l1_ca(prn)[0]
-    replica_code_phase = np.mod(
-        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE,
-        GPS_CA_CODE_PERIOD,
-    )
+    replica_code_phase = np.mod(predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE, GPS_CA_CODE_PERIOD)
     code_margin = MAXIMUM_TRACKING_TAP
     code_time = (np.arange(sample_count + 2 * code_margin) - code_margin) / sample_rate
     extended_code = _code_samples(

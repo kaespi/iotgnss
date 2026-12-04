@@ -5,13 +5,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .constants import DOPPLER_PREINTEGRATION_DURATION, GPS_L1_FREQUENCY, TRACKING_CORRELATION_DURATION
-from .correlation import _doppler_preintegration_sample_count, correlate_tracking_window
+from .constants import GPS_L1_FREQUENCY, TRACKING_CORRELATION_DURATION
+from .correlation import correlate_tracking_window
 from .io import load_samples_sxnsr_at_sample
 from .kalman import EkfState, propagate_ekf, update_ekf
 from .models import SnapshotSolution, TrackingEpoch, TrackingResult
 from .navigation import SPEED_OF_LIGHT
 from .prediction import bit_aligned_tracking_window, predict_satellite, project_measurement_to_sample_time
+from .settings import CorrelationSettings, TrackingSettings
 
 ProgressCallback = Callable[[float, float], None]
 
@@ -33,9 +34,8 @@ def _validate_tracking_request(
     sample_rate: float,
     intermediate_frequency: float,
     duration: float,
-    update_interval: float,
     initial: SnapshotSolution,
-    doppler_preintegration_duration: float,
+    settings: TrackingSettings,
 ) -> None:
     if not np.isfinite(duration) or duration < 0.0:
         raise ValueError("tracking duration must be finite and non-negative")
@@ -43,13 +43,11 @@ def _validate_tracking_request(
         raise ValueError("sample rate must be finite and positive")
     if not np.isfinite(intermediate_frequency):
         raise ValueError("intermediate frequency must be finite")
-    if not np.isfinite(update_interval) or update_interval <= 0.0:
-        raise ValueError("update interval must be finite and positive")
     if not initial.ephemerides:
         raise ValueError("initial solution contains no tracked satellites")
     if round(sample_rate * TRACKING_CORRELATION_DURATION) < 2:
         raise ValueError("sample rate is too low for 20 ms tracking correlation")
-    _doppler_preintegration_sample_count(sample_rate, doppler_preintegration_duration)
+    settings.correlation.block_sample_count(sample_rate)
 
 
 def track_vector(
@@ -63,18 +61,29 @@ def track_vector(
     retain_correlations: bool = False,
     progress_callback: ProgressCallback | None = None,
     *,
-    doppler_preintegration_duration: float = DOPPLER_PREINTEGRATION_DURATION,
+    doppler_preintegration_duration: float | None = None,
+    settings: TrackingSettings | None = None,
 ) -> TrackingResult:
     """Run streaming vector tracking from a snapshot-derived initial fix."""
-    _validate_tracking_request(
-        sample_rate, intermediate_frequency, duration, update_interval, initial, doppler_preintegration_duration
-    )
+    if settings is None:
+        settings = TrackingSettings(
+            update_interval=update_interval,
+            retain_correlations=retain_correlations,
+            correlation=(
+                CorrelationSettings()
+                if doppler_preintegration_duration is None
+                else CorrelationSettings(doppler_preintegration_duration)
+            ),
+        )
+    elif update_interval != 0.1 or retain_correlations or doppler_preintegration_duration is not None:
+        raise ValueError("provide either tracking settings or individual tracking options")
+    _validate_tracking_request(sample_rate, intermediate_frequency, duration, initial, settings)
     if duration == 0.0:
         return TrackingResult(initial, initial_sample_time, ())
 
     available_samples = _sample_count(filename)
     state = _initial_ekf_state(initial)
-    epoch_count = int(np.floor(duration / update_interval))
+    epoch_count = int(np.floor(duration / settings.update_interval))
     epochs: list[TrackingEpoch] = []
     previous_tow = initial.tow
     sample_tow_origin = initial.tow - initial_sample_time
@@ -82,7 +91,7 @@ def track_vector(
 
     with ThreadPoolExecutor(max_workers=worker_count) as executor:
         for epoch_index in range(1, epoch_count + 1):
-            elapsed = epoch_index * update_interval
+            elapsed = epoch_index * settings.update_interval
             if progress_callback is not None:
                 progress_callback(elapsed, duration)
 
@@ -119,10 +128,10 @@ def track_vector(
                     -GPS_L1_FREQUENCY
                     / SPEED_OF_LIGHT
                     * (prediction.range_rate + prediction.range_acceleration * (window.sample_time - sample_time)),
-                    retain_correlations,
+                    settings.retain_correlations,
                     sample_tow_origin=sample_tow_origin,
                     predicted_doppler_rate=(-GPS_L1_FREQUENCY / SPEED_OF_LIGHT * prediction.range_acceleration),
-                    doppler_preintegration_duration=doppler_preintegration_duration,
+                    settings=settings.correlation,
                 )
                 for ephemeris, prediction, window, buffer_start, buffer_end in zip(
                     initial.ephemerides, predictions, windows, buffer_starts, buffer_ends

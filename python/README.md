@@ -8,12 +8,19 @@ shared navigation state.
 The implementation is organized by responsibility:
 
 - `vector_receiver.acquisition`: packed FFT acquisition
+- `vector_receiver.settings`: validated, immutable receiver and tracking configuration
 - `vector_receiver.initialization`: snapshot-derived coarse PVT solution
 - `vector_receiver.correlation`: channel code/Doppler measurements
 - `vector_receiver.prediction`: satellite and bit-edge prediction
 - `vector_receiver.kalman`: vector navigation state estimation
 - `vector_receiver.tracking`: streaming multi-channel orchestration
 - `vector_receiver.output` and `vector_receiver.plotting`: result exports
+
+Python callers can group related options in `ReceiverSettings`,
+`CorrelationSettings`, `TrackingSettings`, and `BitTrackingSettings`.
+`VectorReceiver` stores a `ReceiverSettings` instance and the orchestration
+functions accept their focused tracking settings through a `settings=`
+argument. Existing individual options remain available for compatibility.
 
 ## Formatting
 
@@ -105,8 +112,8 @@ disable it from the command line, or set the duration to `0`. If both CLI
 options are provided, `--no-preintegration` takes precedence. Python callers
 can pass a duration of `0` as `doppler_preintegration_duration` to
 `VectorReceiver.track`, `track_vector`, or `correlate_tracking_window`.
-Durations must be finite, non-negative and below 5 ms, including after
-rounding, to keep the +/-100 Hz residual search below the reduced-rate Nyquist
+Durations must be finite, non-negative and below 10 ms, including after
+rounding, to keep the +/-50 Hz residual search below the reduced-rate Nyquist
 limit. A correlation window must contain at least two blocks.
 
 Block-midpoint mixing approximates the full-rate residual-frequency rotation.

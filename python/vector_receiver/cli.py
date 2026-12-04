@@ -9,6 +9,7 @@ from .navigation import SPEED_OF_LIGHT, ecef_to_geodetic
 from .output import save_tracking_geojson, save_tracking_solutions
 from .plotting import save_acquisition_plots, save_tracking_plots
 from .receiver import VectorReceiver
+from .settings import AcquisitionSettings, CorrelationSettings, ReceiverSettings, TrackingSettings
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STREAM = DEFAULT_ROOT / "matlab" / "snapshotReceiver" / "testdata" / "sxnsr_test_data_flight.stream"
@@ -85,13 +86,12 @@ def main() -> None:
     samples = load_samples_sxnsr(args.samples, args.sample_rate, acquisition_duration, offset=args.offset)
     initial_sample_time = int(args.sample_rate * args.offset) / args.sample_rate
     receiver = VectorReceiver(
-        sample_rate=args.sample_rate,
-        intermediate_frequency=args.intermediate_frequency,
-        navigation_file=args.nav,
-        initial_position=args.initial_ecef,
+        settings=ReceiverSettings(args.sample_rate, args.intermediate_frequency, args.nav, args.initial_ecef)
     )
     initial = receiver.initialize(
-        samples, args.tow + initial_sample_time, retain_correlations=args.plot_acquisition is not None
+        samples,
+        args.tow + initial_sample_time,
+        settings=AcquisitionSettings(retain_correlations=args.plot_acquisition is not None),
     )
     latitude, longitude, altitude = ecef_to_geodetic(initial.position)
     print(f"acquired PRNs: {', '.join(map(str, initial.acquisition.prn))}")
@@ -115,10 +115,12 @@ def main() -> None:
         initial,
         initial_sample_time,
         args.tracking_duration,
-        args.update_interval,
-        retain_correlations=args.plot_tracking is not None,
         progress_callback=_report_progress,
-        doppler_preintegration_duration=(0.0 if args.no_preintegration else args.doppler_preintegration_duration),
+        settings=TrackingSettings(
+            update_interval=args.update_interval,
+            retain_correlations=args.plot_tracking is not None,
+            correlation=CorrelationSettings(0.0 if args.no_preintegration else args.doppler_preintegration_duration),
+        ),
     )
     if not tracking.epochs:
         raise RuntimeError("tracking duration produced no navigation epochs")

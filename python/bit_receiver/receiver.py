@@ -10,6 +10,7 @@ from vector_receiver.io import load_samples_sxnsr_at_sample
 from vector_receiver.models import SnapshotSolution
 from vector_receiver.navigation import SPEED_OF_LIGHT
 from vector_receiver.prediction import bit_aligned_tracking_window, predict_satellite
+from vector_receiver.settings import BitTrackingSettings, CorrelationSettings
 
 from .correlation import correlate_navigation_bit
 from .models import BitReceiverResult, NavigationBitObservation
@@ -118,22 +119,35 @@ def track_navigation_bits(
     polarity: str = "auto",
     progress_callback: ProgressCallback | None = None,
     *,
-    doppler_preintegration_duration: float = 0.0001,
+    doppler_preintegration_duration: float | None = None,
     minimum_phase_confidence: float = 0.2,
+    settings: BitTrackingSettings | None = None,
 ) -> BitReceiverResult:
     """Track each acquired satellite independently and extract 20 ms data bits."""
     if not np.isfinite(duration) or duration < 0.0:
         raise ValueError("bit extraction duration must be finite and non-negative")
     if not np.isfinite(sample_rate) or sample_rate <= 0.0:
         raise ValueError("sample rate must be finite and positive")
-    if not np.isfinite(minimum_cn0):
-        raise ValueError("minimum C/N0 must be finite")
-    if not np.isfinite(minimum_phase_confidence) or not 0.0 <= minimum_phase_confidence <= 1.0:
-        raise ValueError("minimum phase confidence must be between 0 and 1")
     if not initial.ephemerides:
         raise ValueError("initial solution contains no acquired ephemerides")
-    if polarity not in ("auto", "normal", "inverted"):
-        raise ValueError("polarity must be 'auto', 'normal', or 'inverted'")
+    if settings is None:
+        settings = BitTrackingSettings(
+            minimum_cn0=minimum_cn0,
+            polarity=polarity,
+            correlation=(
+                CorrelationSettings()
+                if doppler_preintegration_duration is None
+                else CorrelationSettings(doppler_preintegration_duration)
+            ),
+            minimum_phase_confidence=minimum_phase_confidence,
+        )
+    elif (
+        minimum_cn0 != 0.0
+        or polarity != "auto"
+        or doppler_preintegration_duration is not None
+        or minimum_phase_confidence != 0.2
+    ):
+        raise ValueError("provide either bit tracking settings or individual tracking options")
 
     file_samples = _sample_count(filename)
     start_sample = round(initial_sample_time * sample_rate)
@@ -191,9 +205,9 @@ def track_navigation_bits(
                 sample_tow_origin,
                 first_sample / sample_rate,
                 0.0,
-                doppler_preintegration_duration,
                 carrier_phase_offset=tracking_state.carrier_phase,
                 code_phase_offset_samples=tracking_state.code_phase,
+                settings=settings.correlation,
             )
             if correlation.valid:
                 tracking_state.pll_dll_update(
@@ -208,7 +222,10 @@ def track_navigation_bits(
             prompt = correlation.prompt
             bit_index = int(round(bit_edge_tow * 50.0))
             raw_bit, differential, phase_confidence = bit_detector.decide(
-                prompt, bit_index, correlation.valid and correlation.cn0 >= minimum_cn0, minimum_phase_confidence
+                prompt,
+                bit_index,
+                correlation.valid and correlation.cn0 >= settings.minimum_cn0,
+                settings.minimum_phase_confidence,
             )
             bit_valid = raw_bit is not None
             if bit_index != last_bit_index:
@@ -244,7 +261,7 @@ def track_navigation_bits(
             bit_edge_tow += TRACKING_CORRELATION_DURATION
             if progress_callback is not None:
                 progress_callback(channel_number, len(observations), len(initial.ephemerides))
-        channels.append(decode_channel(ephemeris.prn, tuple(observations), polarity))
+        channels.append(decode_channel(ephemeris.prn, tuple(observations), settings.polarity))
 
     return BitReceiverResult(
         initial=initial, initial_sample_time=initial_sample_time, duration=duration, channels=tuple(channels)

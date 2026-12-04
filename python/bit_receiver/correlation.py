@@ -11,6 +11,7 @@ from vector_receiver.constants import (
     MAXIMUM_TRACKING_TAP,
     NOISE_TAP_OFFSETS,
 )
+from vector_receiver.settings import CorrelationSettings, resolve_correlation_settings
 
 from .models import BitCorrelation
 
@@ -71,36 +72,27 @@ def correlate_navigation_bit(
     sample_tow_origin: float,
     first_sample_time: float,
     predicted_doppler_rate: float = 0.0,
-    doppler_preintegration_duration: float = 0.0001,
+    doppler_preintegration_duration: float | None = None,
     carrier_phase_offset: float = 0.0,
     code_phase_offset_samples: float = 0.0,
+    *,
+    settings: CorrelationSettings | None = None,
 ) -> BitCorrelation:
     """Correlate one complete 20 ms bit and retain its complex prompt value."""
     if samples.size < 2:
         raise ValueError("navigation-bit correlation needs at least two samples")
     if not np.isfinite(sample_rate) or sample_rate <= 0.0:
         raise ValueError("sample rate must be finite and positive")
-    if not np.isfinite(doppler_preintegration_duration):
-        raise ValueError("Doppler pre-integration duration must be finite")
-    block_samples = max(1, round(sample_rate * doppler_preintegration_duration))
-    maximum_duration = 0.5 / float(np.max(np.abs(DOPPLER_OFFSETS)))
-    if doppler_preintegration_duration < 0.0:
-        raise ValueError("Doppler pre-integration duration must be non-negative")
-    if (
-        doppler_preintegration_duration >= maximum_duration
-        or block_samples >= samples.size
-        or (block_samples > 1 and block_samples / sample_rate >= maximum_duration)
-    ):
+    correlation_settings = resolve_correlation_settings(settings, doppler_preintegration_duration)
+    block_samples = correlation_settings.block_sample_count(sample_rate)
+    if block_samples >= samples.size:
         raise ValueError("Doppler pre-integration duration is too long")
 
     sample_count = samples.size
     code = gps_l1_ca(prn)[0]
     margin = MAXIMUM_TRACKING_TAP
     replica_code_phase = np.mod(
-        predicted_tow
-        - sample_tow_origin
-        + 1.0 / GPS_CA_CHIP_RATE
-        + code_phase_offset_samples / sample_rate,
+        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE + code_phase_offset_samples / sample_rate,
         GPS_CA_CODE_PERIOD,
     )
     relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
