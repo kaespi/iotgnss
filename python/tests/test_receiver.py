@@ -618,6 +618,7 @@ def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None
 
 def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch) -> None:
     correlations = [(np.array([1.0, 2.0]), np.array([3.0, 4.0])), (np.array([2.0, 4.0]), np.array([6.0, 8.0]))]
+    cn0_values = (35.0, 42.0)
     epochs = tuple(
         TrackingEpoch(
             sample_time=index * 0.1,
@@ -631,7 +632,7 @@ def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch)
                     7,
                     0.0,
                     0.0,
-                    40.0,
+                    cn0_values[index],
                     20.0,
                     True,
                     np.asarray(code, dtype=np.float32),
@@ -662,6 +663,10 @@ def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch)
         np.asarray(figure.frames[1].data[0].z), np.sqrt(correlations[1][1][:, None] * correlations[1][0][None, :])
     )
     assert figure.layout.scene.zaxis.range == (figure.data[0].cmin, figure.data[0].cmax)
+    np.testing.assert_allclose(figure.data[1].x, [epoch.tow for epoch in epochs])
+    np.testing.assert_allclose(figure.data[1].y, cn0_values)
+    assert figure.layout.yaxis.title.text == "C/N0 [dB-Hz]"
+    assert figure.frames[1].traces == (0,)
 
 
 def test_acquisition_plot_exports_all_searched_prns(tmp_path: Path, monkeypatch) -> None:

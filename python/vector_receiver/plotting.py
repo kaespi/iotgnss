@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from .acquisition import Acquisition
 from .constants import CODE_TAP_OFFSETS, DOPPLER_OFFSETS
@@ -80,7 +81,7 @@ def save_acquisition_plots(
 
 
 def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) -> list[Path]:
-    """Save a slider-driven correlation surface for every tracked PRN."""
+    """Save slider-driven correlation surfaces and C/N0 histories for every tracked PRN."""
     if not tracking.epochs:
         raise ValueError("No tracking epochs are available")
     if any(
@@ -115,6 +116,7 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
             frames.append(
                 go.Frame(
                     name=str(epoch_index),
+                    traces=[0],
                     data=[
                         go.Surface(
                             x=CODE_TAP_OFFSETS,
@@ -130,8 +132,29 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
                 )
             )
 
-        first = frames[0]
-        figure = go.Figure(data=first.data, frames=frames)
+        cn0 = [float(measurement.cn0) if np.isfinite(measurement.cn0) else None for _, _, measurement in channel_epochs]
+        figure = make_subplots(
+            rows=2,
+            cols=1,
+            specs=[[{"type": "scene"}], [{"type": "xy"}]],
+            row_heights=[0.72, 0.28],
+            vertical_spacing=0.08,
+            subplot_titles=(f"GPS PRN {int(prn)} vector tracking", "C/N0 over time"),
+        )
+        figure.add_trace(frames[0].data[0], row=1, col=1)
+        figure.add_trace(
+            go.Scatter(
+                x=[epoch.tow for _, epoch, _ in channel_epochs],
+                y=cn0,
+                mode="lines+markers",
+                name="C/N0",
+                hovertemplate="TOW: %{x:.3f} s<br>C/N0: %{y:.1f} dB-Hz<extra></extra>",
+                connectgaps=False,
+            ),
+            row=2,
+            col=1,
+        )
+        figure.frames = frames
         steps = [
             {
                 "args": [[frame.name], {"mode": "immediate", "frame": {"duration": 0}}],
@@ -141,7 +164,6 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
             for frame, (_, channel_epoch, _) in zip(frames, channel_epochs)
         ]
         figure.update_layout(
-            title=f"GPS PRN {int(prn)} vector tracking",
             scene={
                 "xaxis_title": "Code tap offset [input samples]",
                 "yaxis_title": "Doppler offset [Hz]",
@@ -166,7 +188,10 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
                     ],
                 }
             ],
-            margin={"l": 0, "r": 0, "b": 0, "t": 50},
+            xaxis={"title": "TOW [s]"},
+            yaxis={"title": "C/N0 [dB-Hz]"},
+            showlegend=False,
+            margin={"l": 60, "r": 20, "b": 50, "t": 50},
         )
         filename = destination / f"prn_{int(prn):02d}_tracking.html"
         figure.write_html(filename, include_plotlyjs=True, full_html=True, config={"responsive": True})

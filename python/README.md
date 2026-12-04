@@ -78,6 +78,9 @@ python\.venv\Scripts\python.exe python\run_receiver.py `
   --plot-tracking python\tracking_plots
 ```
 
+Each tracking HTML includes the PRN's C/N0 history over GPS time beneath the
+animated correlation surface.
+
 Snapshot acquisition still determines the initial PVT from the acquired
 satellites. The receiver also retains the ephemerides for every satellite in
 the RINEX navigation file and, at each navigation epoch, predicts and
