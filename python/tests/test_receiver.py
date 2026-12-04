@@ -24,6 +24,7 @@ from vector_receiver.navigation import SPEED_OF_LIGHT, parse_rinex_navigation
 from vector_receiver.output import save_tracking_geojson
 from vector_receiver.plotting import save_acquisition_plots, save_tracking_plots
 from vector_receiver.prediction import bit_aligned_tracking_window, project_measurement_to_sample_time
+from vector_receiver.tracking import track_vector
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTDATA = ROOT / "matlab" / "snapshotReceiver" / "testdata"
@@ -74,6 +75,35 @@ def test_flight_recording_position_and_velocity() -> None:
     assert abs(tow - 391_558.1) < 1.0
     assert np.linalg.norm(position - REFERENCE_POSITION) < 500.0
     assert np.linalg.norm(velocity - REFERENCE_VELOCITY) < 10.0
+
+
+def test_tracking_pulls_snapshot_position_in_on_first_epoch() -> None:
+    sample_rate = 20_480_000.0
+    intermediate_frequency = 5_499_998.47412109
+    samples = load_samples_sxnsr(STREAM, sample_rate, 0.02)
+    solution = initialize_snapshot(
+        samples,
+        sample_rate,
+        intermediate_frequency,
+        391_558.1,
+        REFERENCE_POSITION,
+        NAVIGATION,
+    )
+
+    tracking = track_vector(
+        STREAM,
+        sample_rate,
+        intermediate_frequency,
+        solution,
+        0.0,
+        0.02,
+        update_interval=0.02,
+        doppler_preintegration_duration=0.0,
+    )
+
+    first_epoch = tracking.epochs[0]
+    assert sum(measurement.valid for measurement in first_epoch.measurements) == len(solution.ephemerides)
+    assert np.linalg.norm(first_epoch.position - REFERENCE_POSITION) < 50.0
 
 
 def test_flight_recording_acquisition_rejects_noise_peaks() -> None:
@@ -127,7 +157,12 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
     actual_tap = 3.0
     relative_time = np.arange(sample_count) / sample_rate
     direct_code = _code_samples(
-        prn, relative_time, np.mod(relative_tow, GPS_CA_CODE_PERIOD), predicted_doppler, sample_rate, actual_tap
+        prn,
+        relative_time,
+        np.mod(relative_tow + 1.0 / GPS_CA_CHIP_RATE, GPS_CA_CODE_PERIOD),
+        predicted_doppler,
+        sample_rate,
+        actual_tap,
     )
     samples = direct_code * np.cos(
         2.0 * np.pi * (intermediate_frequency + predicted_doppler) * np.arange(sample_count) / sample_rate
@@ -161,7 +196,7 @@ def test_tracking_correlator_moves_code_over_one_sample_window() -> None:
     direct_code = _code_samples(
         prn,
         relative_time,
-        np.mod(predicted_tow, GPS_CA_CODE_PERIOD),
+        np.mod(predicted_tow + 1.0 / GPS_CA_CHIP_RATE, GPS_CA_CODE_PERIOD),
         predicted_doppler,
         sample_rate,
         actual_tap,
@@ -226,7 +261,12 @@ def test_tracking_doppler_grid_matches_direct_mixing(residual_doppler: float, pr
     predicted_tow = 0.0004
     relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
     prompt_code = _code_samples(
-        7, relative_time, predicted_tow, predicted_doppler, sample_rate, doppler_rate=predicted_doppler_rate
+        7,
+        relative_time,
+        predicted_tow + 1.0 / GPS_CA_CHIP_RATE,
+        predicted_doppler,
+        sample_rate,
+        doppler_rate=predicted_doppler_rate,
     )
     predicted_phase = (
         2.0

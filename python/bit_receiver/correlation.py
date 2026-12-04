@@ -97,7 +97,11 @@ def correlate_navigation_bit(
     code = gps_l1_ca(prn)[0]
     margin = MAXIMUM_TRACKING_TAP
     replica_code_phase = np.mod(
-        predicted_tow - sample_tow_origin + code_phase_offset_samples / sample_rate, GPS_CA_CODE_PERIOD
+        predicted_tow
+        - sample_tow_origin
+        + 1.0 / GPS_CA_CHIP_RATE
+        + code_phase_offset_samples / sample_rate,
+        GPS_CA_CODE_PERIOD,
     )
     relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
     extended_time = (np.arange(sample_count + 2 * margin, dtype=np.float64) - margin) / sample_rate
