@@ -1,3 +1,4 @@
+black>=24,<27
 numpy>=2.0,<3
 plotly>=6,<7
 pytest>=8,<10

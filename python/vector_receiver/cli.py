@@ -3,32 +3,16 @@ from pathlib import Path
 
 import numpy as np
 
-from .constants import (
-    DOPPLER_PREINTEGRATION_DURATION,
-    TRACKING_CORRELATION_DURATION,
-)
+from .constants import DOPPLER_PREINTEGRATION_DURATION, TRACKING_CORRELATION_DURATION
 from .io import load_samples_sxnsr
 from .navigation import SPEED_OF_LIGHT, ecef_to_geodetic
 from .output import save_tracking_geojson, save_tracking_solutions
 from .plotting import save_acquisition_plots, save_tracking_plots
 from .receiver import VectorReceiver
 
-
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_STREAM = (
-    DEFAULT_ROOT
-    / "matlab"
-    / "snapshotReceiver"
-    / "testdata"
-    / "sxnsr_test_data_flight.stream"
-)
-DEFAULT_NAV = (
-    DEFAULT_ROOT
-    / "matlab"
-    / "snapshotReceiver"
-    / "testdata"
-    / "sxnsr_test_data_flight.12n"
-)
+DEFAULT_STREAM = DEFAULT_ROOT / "matlab" / "snapshotReceiver" / "testdata" / "sxnsr_test_data_flight.stream"
+DEFAULT_NAV = DEFAULT_ROOT / "matlab" / "snapshotReceiver" / "testdata" / "sxnsr_test_data_flight.12n"
 
 
 def _vector(value: str) -> np.ndarray:
@@ -39,39 +23,18 @@ def _vector(value: str) -> np.ndarray:
 
 
 def _create_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="NumPy GPS L1 snapshot-to-vector receiver"
-    )
+    parser = argparse.ArgumentParser(description="NumPy GPS L1 snapshot-to-vector receiver")
     parser.add_argument("--samples", type=Path, default=DEFAULT_STREAM)
     parser.add_argument("--nav", type=Path, default=DEFAULT_NAV)
     parser.add_argument("--sample-rate", type=float, default=20_480_000.0)
+    parser.add_argument("--intermediate-frequency", type=float, default=5_499_998.47412109)
+    parser.add_argument("--offset", type=float, default=0.0, help="offset into the samples file in seconds")
+    parser.add_argument("--duration", type=float, help="duration of the initial acquisition snapshot in seconds")
     parser.add_argument(
-        "--intermediate-frequency",
-        type=float,
-        default=5_499_998.47412109,
+        "--tracking-duration", type=float, default=0.0, help="seconds of vector tracking after the initial snapshot fix"
     )
     parser.add_argument(
-        "--offset",
-        type=float,
-        default=0.0,
-        help="offset into the samples file in seconds",
-    )
-    parser.add_argument(
-        "--duration",
-        type=float,
-        help="duration of the initial acquisition snapshot in seconds",
-    )
-    parser.add_argument(
-        "--tracking-duration",
-        type=float,
-        default=0.0,
-        help="seconds of vector tracking after the initial snapshot fix",
-    )
-    parser.add_argument(
-        "--update-interval",
-        type=float,
-        default=0.1,
-        help="navigation update interval in seconds (default: 0.1)",
+        "--update-interval", type=float, default=0.1, help="navigation update interval in seconds (default: 0.1)"
     )
     parser.add_argument(
         "--doppler-preintegration-duration",
@@ -79,17 +42,10 @@ def _create_parser() -> argparse.ArgumentParser:
         default=DOPPLER_PREINTEGRATION_DURATION,
         help="Doppler pre-integration in seconds (default: 0.0001; 0 disables)",
     )
-    parser.add_argument(
-        "--no-preintegration",
-        action="store_true",
-        help="disable Doppler pre-integration",
-    )
+    parser.add_argument("--no-preintegration", action="store_true", help="disable Doppler pre-integration")
     parser.add_argument("--tow", type=float, default=391_558.1)
     parser.add_argument(
-        "--plot-acquisition",
-        type=Path,
-        metavar="DIRECTORY",
-        help="save a 3-D HTML acquisition plot for all 32 PRNs",
+        "--plot-acquisition", type=Path, metavar="DIRECTORY", help="save a 3-D HTML acquisition plot for all 32 PRNs"
     )
     parser.add_argument(
         "--plot-tracking",
@@ -98,10 +54,7 @@ def _create_parser() -> argparse.ArgumentParser:
         help="save a tracking correlation HTML plot for every acquired PRN",
     )
     parser.add_argument(
-        "--tracking-output",
-        type=Path,
-        metavar="CSV",
-        help="write navigation and receiver clock states to CSV",
+        "--tracking-output", type=Path, metavar="CSV", help="write navigation and receiver clock states to CSV"
     )
     parser.add_argument(
         "--tracking-geojson",
@@ -129,12 +82,7 @@ def main() -> None:
     if acquisition_duration is None and args.tracking_duration > 0.0:
         acquisition_duration = TRACKING_CORRELATION_DURATION
 
-    samples = load_samples_sxnsr(
-        args.samples,
-        args.sample_rate,
-        acquisition_duration,
-        offset=args.offset,
-    )
+    samples = load_samples_sxnsr(args.samples, args.sample_rate, acquisition_duration, offset=args.offset)
     initial_sample_time = int(args.sample_rate * args.offset) / args.sample_rate
     receiver = VectorReceiver(
         sample_rate=args.sample_rate,
@@ -143,28 +91,18 @@ def main() -> None:
         initial_position=args.initial_ecef,
     )
     initial = receiver.initialize(
-        samples,
-        args.tow + initial_sample_time,
-        retain_correlations=args.plot_acquisition is not None,
+        samples, args.tow + initial_sample_time, retain_correlations=args.plot_acquisition is not None
     )
     latitude, longitude, altitude = ecef_to_geodetic(initial.position)
     print(f"acquired PRNs: {', '.join(map(str, initial.acquisition.prn))}")
     print(f"time of week: {initial.tow:.3f} s")
     print(
-        "ECEF position [m]: "
-        f"[{initial.position[0]:.3f}, {initial.position[1]:.3f}, "
-        f"{initial.position[2]:.3f}]"
+        "ECEF position [m]: " f"[{initial.position[0]:.3f}, {initial.position[1]:.3f}, " f"{initial.position[2]:.3f}]"
     )
     print(
-        "ECEF velocity [m/s]: "
-        f"[{initial.velocity[0]:.3f}, {initial.velocity[1]:.3f}, "
-        f"{initial.velocity[2]:.3f}]"
+        "ECEF velocity [m/s]: " f"[{initial.velocity[0]:.3f}, {initial.velocity[1]:.3f}, " f"{initial.velocity[2]:.3f}]"
     )
-    print(
-        "geodetic: "
-        f"{np.degrees(latitude):.8f}, {np.degrees(longitude):.8f}, "
-        f"{altitude:.1f} m"
-    )
+    print("geodetic: " f"{np.degrees(latitude):.8f}, {np.degrees(longitude):.8f}, " f"{altitude:.1f} m")
     if args.plot_acquisition is not None:
         plots = save_acquisition_plots(initial.acquisition, args.plot_acquisition)
         print(f"saved {len(plots)} acquisition plots to {args.plot_acquisition}")
@@ -180,11 +118,7 @@ def main() -> None:
         args.update_interval,
         retain_correlations=args.plot_tracking is not None,
         progress_callback=_report_progress,
-        doppler_preintegration_duration=(
-            0.0
-            if args.no_preintegration
-            else args.doppler_preintegration_duration
-        ),
+        doppler_preintegration_duration=(0.0 if args.no_preintegration else args.doppler_preintegration_duration),
     )
     if not tracking.epochs:
         raise RuntimeError("tracking duration produced no navigation epochs")
@@ -192,14 +126,10 @@ def main() -> None:
     print(f"tracking epochs: {len(tracking.epochs)}")
     print(f"final time of week: {final.tow:.3f} s")
     print(
-        "final ECEF position [m]: "
-        f"[{final.position[0]:.3f}, {final.position[1]:.3f}, "
-        f"{final.position[2]:.3f}]"
+        "final ECEF position [m]: " f"[{final.position[0]:.3f}, {final.position[1]:.3f}, " f"{final.position[2]:.3f}]"
     )
     print(
-        "final ECEF velocity [m/s]: "
-        f"[{final.velocity[0]:.3f}, {final.velocity[1]:.3f}, "
-        f"{final.velocity[2]:.3f}]"
+        "final ECEF velocity [m/s]: " f"[{final.velocity[0]:.3f}, {final.velocity[1]:.3f}, " f"{final.velocity[2]:.3f}]"
     )
     print(
         "receiver clock: "

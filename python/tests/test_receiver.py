@@ -8,17 +8,8 @@ import pytest
 
 from vector_receiver.acquisition import acquire
 from vector_receiver.codes import gps_l1_ca
-from vector_receiver.constants import (
-    DOPPLER_OFFSETS,
-    GPS_CA_CHIP_RATE,
-    GPS_CA_CODE_PERIOD,
-    GPS_L1_FREQUENCY,
-)
-from vector_receiver.correlation import (
-    _code_samples,
-    _preintegrate_doppler,
-    correlate_tracking_window,
-)
+from vector_receiver.constants import DOPPLER_OFFSETS, GPS_CA_CHIP_RATE, GPS_CA_CODE_PERIOD, GPS_L1_FREQUENCY
+from vector_receiver.correlation import _code_samples, _preintegrate_doppler, correlate_tracking_window
 from vector_receiver.cli import _create_parser
 from vector_receiver.initialization import initialize_snapshot
 from vector_receiver.io import load_samples_sxnsr
@@ -32,11 +23,7 @@ from vector_receiver.models import (
 from vector_receiver.navigation import SPEED_OF_LIGHT, parse_rinex_navigation
 from vector_receiver.output import save_tracking_geojson
 from vector_receiver.plotting import save_acquisition_plots, save_tracking_plots
-from vector_receiver.prediction import (
-    bit_aligned_tracking_window,
-    project_measurement_to_sample_time,
-)
-
+from vector_receiver.prediction import bit_aligned_tracking_window, project_measurement_to_sample_time
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTDATA = ROOT / "matlab" / "snapshotReceiver" / "testdata"
@@ -55,31 +42,19 @@ def test_two_bit_unpacking_with_offset(tmp_path: Path) -> None:
     stream = tmp_path / "offset.stream"
     stream.write_bytes(bytes([0b11100100, 0b00011011]))
 
-    samples = load_samples_sxnsr(
-        stream,
-        sample_rate=4.0,
-        duration=0.75,
-        offset=0.5,
-    )
+    samples = load_samples_sxnsr(stream, sample_rate=4.0, duration=0.75, offset=0.5)
 
     np.testing.assert_array_equal(samples, [-2.0, -1.0, -1.0])
 
 
 def test_gps_ca_matches_repository_reference() -> None:
-    reference = (
-        ROOT / "src" / "codes" / "gps_l1_ca_codes.txt"
-    ).read_text().splitlines()[0]
-    expected = np.fromiter(
-        (1 if bit == "1" else -1 for bit in reference),
-        dtype=np.int8,
-    )
+    reference = (ROOT / "src" / "codes" / "gps_l1_ca_codes.txt").read_text().splitlines()[0]
+    expected = np.fromiter((1 if bit == "1" else -1 for bit in reference), dtype=np.int8)
     np.testing.assert_array_equal(gps_l1_ca(1)[0], expected)
 
 
 def test_rinex_navigation_values() -> None:
-    ephemerides, day_of_year, alpha, beta = parse_rinex_navigation(
-        NAVIGATION, [1, 15, 32], 391_558.1
-    )
+    ephemerides, day_of_year, alpha, beta = parse_rinex_navigation(NAVIGATION, [1, 15, 32], 391_558.1)
     assert [eph.prn for eph in ephemerides] == [1, 15, 32]
     assert [eph.t_oe for eph in ephemerides] == [396_000.0, 396_000.0, 396_000.0]
     assert day_of_year == 26
@@ -89,14 +64,7 @@ def test_rinex_navigation_values() -> None:
 
 def test_flight_recording_position_and_velocity() -> None:
     samples = load_samples_sxnsr(STREAM, 20_480_000.0)
-    solution = initialize_snapshot(
-        samples,
-        20_480_000.0,
-        5_499_998.47412109,
-        391_558.1,
-        REFERENCE_POSITION,
-        NAVIGATION,
-    )
+    solution = initialize_snapshot(samples, 20_480_000.0, 5_499_998.47412109, 391_558.1, REFERENCE_POSITION, NAVIGATION)
     tow = solution.tow
     position = solution.position
     velocity = solution.velocity
@@ -113,37 +81,18 @@ def test_flight_recording_acquisition_rejects_noise_peaks() -> None:
 
     acquisition = acquire(samples, 20_480_000.0, 5_499_998.47412109)
 
-    np.testing.assert_array_equal(
-        acquisition.prn,
-        [1, 4, 11, 13, 17, 20, 23, 31, 32],
-    )
+    np.testing.assert_array_equal(acquisition.prn, [1, 4, 11, 13, 17, 20, 23, 31, 32])
 
 
-def test_acquisition_scales_code_rate_by_carrier_doppler(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_acquisition_scales_code_rate_by_carrier_doppler(monkeypatch: pytest.MonkeyPatch) -> None:
     sample_rate = 2_046_000.0
     intermediate_frequency = 99_750.0
     doppler = 1_200.0
     code_phase = 0.00025
     sample_count = round(0.01 * sample_rate)
     time = np.arange(sample_count, dtype=np.float64) / sample_rate
-    code = _code_samples(
-        7,
-        time,
-        code_phase,
-        doppler,
-        sample_rate,
-    )
-    samples = (
-        code
-        * np.cos(
-            2.0
-            * np.pi
-            * (intermediate_frequency + doppler)
-            * time
-        )
-    ).astype(np.float32)
+    code = _code_samples(7, time, code_phase, doppler, sample_rate)
+    samples = (code * np.cos(2.0 * np.pi * (intermediate_frequency + doppler) * time)).astype(np.float32)
 
     from vector_receiver import acquisition as acquisition_module
 
@@ -154,21 +103,14 @@ def test_acquisition_scales_code_rate_by_carrier_doppler(
         integrated_chip_rates.append(chip_rate)
         return integrate_code_bins(baseband, rate, chip_rate)
 
-    monkeypatch.setattr(
-        acquisition_module, "_integrate_code_bins", record_chip_rate
-    )
+    monkeypatch.setattr(acquisition_module, "_integrate_code_bins", record_chip_rate)
     acquisition = acquire(samples, sample_rate, intermediate_frequency)
 
     index = int(np.flatnonzero(acquisition.prn == 7)[0])
     assert acquisition.doppler[index] == pytest.approx(doppler, abs=50.0)
-    assert acquisition.code_phase[index] == pytest.approx(
-        code_phase, abs=1.5 / GPS_CA_CHIP_RATE
-    )
+    assert acquisition.code_phase[index] == pytest.approx(code_phase, abs=1.5 / GPS_CA_CHIP_RATE)
     assert any(
-        np.isclose(
-            chip_rate,
-            GPS_CA_CHIP_RATE * (1.0 + doppler / GPS_L1_FREQUENCY),
-        )
+        np.isclose(chip_rate, GPS_CA_CHIP_RATE * (1.0 + doppler / GPS_L1_FREQUENCY))
         for chip_rate in integrated_chip_rates
     )
 
@@ -185,19 +127,10 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
     actual_tap = 3.0
     relative_time = np.arange(sample_count) / sample_rate
     direct_code = _code_samples(
-        prn,
-        relative_time,
-        np.mod(relative_tow, GPS_CA_CODE_PERIOD),
-        predicted_doppler,
-        sample_rate,
-        actual_tap,
+        prn, relative_time, np.mod(relative_tow, GPS_CA_CODE_PERIOD), predicted_doppler, sample_rate, actual_tap
     )
     samples = direct_code * np.cos(
-        2.0
-        * np.pi
-        * (intermediate_frequency + predicted_doppler)
-        * np.arange(sample_count)
-        / sample_rate
+        2.0 * np.pi * (intermediate_frequency + predicted_doppler) * np.arange(sample_count) / sample_rate
     )
 
     measurement = correlate_tracking_window(
@@ -210,12 +143,7 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
         sample_tow_origin=sample_tow_origin,
     )
 
-    expected_phase = (
-        relative_tow
-        + actual_tap
-        * (1.0 + predicted_doppler / 1.57542e9)
-        / sample_rate
-    )
+    expected_phase = relative_tow + actual_tap * (1.0 + predicted_doppler / 1.57542e9) / sample_rate
     assert measurement.valid
     assert abs(measurement.code_phase - expected_phase) < 0.1 / sample_rate
 
@@ -276,25 +204,12 @@ def test_tracking_code_samples_include_doppler_rate() -> None:
     code_phase = 0.0004
     prn = 7
 
-    samples = _code_samples(
-        prn,
-        relative_time,
-        code_phase,
-        doppler,
-        sample_rate,
-        doppler_rate=doppler_rate,
-    )
+    samples = _code_samples(prn, relative_time, code_phase, doppler, sample_rate, doppler_rate=doppler_rate)
 
     chip_phase = (
         code_phase * GPS_CA_CHIP_RATE
-        + relative_time
-        * GPS_CA_CHIP_RATE
-        * (1.0 + doppler / 1.57542e9)
-        + 0.5
-        * relative_time**2
-        * GPS_CA_CHIP_RATE
-        * doppler_rate
-        / 1.57542e9
+        + relative_time * GPS_CA_CHIP_RATE * (1.0 + doppler / 1.57542e9)
+        + 0.5 * relative_time**2 * GPS_CA_CHIP_RATE * doppler_rate / 1.57542e9
     )
     expected_indices = np.mod(np.floor(chip_phase), 1023).astype(np.int32)
     np.testing.assert_array_equal(samples, gps_l1_ca(prn)[0][expected_indices])
@@ -302,10 +217,7 @@ def test_tracking_code_samples_include_doppler_rate() -> None:
 
 @pytest.mark.parametrize("residual_doppler", [-47.0, 37.0])
 @pytest.mark.parametrize("preintegration_duration", [0.0, 0.0001, 0.00013])
-def test_tracking_doppler_grid_matches_direct_mixing(
-    residual_doppler: float,
-    preintegration_duration: float,
-) -> None:
+def test_tracking_doppler_grid_matches_direct_mixing(residual_doppler: float, preintegration_duration: float) -> None:
     sample_rate = 20_480_000.0
     sample_count = round(0.02 * sample_rate)
     intermediate_frequency = 5_499_998.47412109
@@ -314,21 +226,19 @@ def test_tracking_doppler_grid_matches_direct_mixing(
     predicted_tow = 0.0004
     relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
     prompt_code = _code_samples(
-        7,
-        relative_time,
-        predicted_tow,
-        predicted_doppler,
-        sample_rate,
-        doppler_rate=predicted_doppler_rate,
+        7, relative_time, predicted_tow, predicted_doppler, sample_rate, doppler_rate=predicted_doppler_rate
     )
-    predicted_phase = 2.0 * np.pi * (
-        relative_time * (intermediate_frequency + predicted_doppler)
-        + 0.5 * relative_time**2 * predicted_doppler_rate
+    predicted_phase = (
+        2.0
+        * np.pi
+        * (
+            relative_time * (intermediate_frequency + predicted_doppler)
+            + 0.5 * relative_time**2 * predicted_doppler_rate
+        )
     )
-    samples = (
-        prompt_code
-        * np.cos(predicted_phase + 2.0 * np.pi * residual_doppler * relative_time)
-    ).astype(np.float32)
+    samples = (prompt_code * np.cos(predicted_phase + 2.0 * np.pi * residual_doppler * relative_time)).astype(
+        np.float32
+    )
     measurement = correlate_tracking_window(
         samples,
         sample_rate,
@@ -347,10 +257,7 @@ def test_tracking_doppler_grid_matches_direct_mixing(
         [
             abs(
                 np.dot(
-                    baseband
-                    * np.exp(
-                        1j * 2.0 * np.pi * float(offset) * relative_time
-                    ).astype(np.complex64),
+                    baseband * np.exp(1j * 2.0 * np.pi * float(offset) * relative_time).astype(np.complex64),
                     prompt_code,
                 )
             )
@@ -363,8 +270,7 @@ def test_tracking_doppler_grid_matches_direct_mixing(
         measurement.doppler_correlation,
         expected,
         rtol=5.0e-5,
-        atol=float(expected.max())
-        * (5.0e-6 if preintegration_duration == 0.0 else 1.0e-3),
+        atol=float(expected.max()) * (5.0e-6 if preintegration_duration == 0.0 else 1.0e-3),
     )
     assert measurement.valid
     assert abs(measurement.doppler - predicted_doppler - residual_doppler) < 1.0
@@ -382,9 +288,7 @@ def test_tracking_doppler_grid_matches_direct_mixing(
         )
         assert measurement.code_correlation is not None
         assert full_rate.code_correlation is not None
-        np.testing.assert_array_equal(
-            measurement.code_correlation, full_rate.code_correlation
-        )
+        np.testing.assert_array_equal(measurement.code_correlation, full_rate.code_correlation)
 
 
 def test_doppler_preintegration_retains_short_final_block() -> None:
@@ -430,13 +334,7 @@ def test_cli_can_explicitly_disable_preintegration() -> None:
 
     default_args = parser.parse_args([])
     disabled_args = parser.parse_args(["--no-preintegration"])
-    combined_args = parser.parse_args(
-        [
-            "--no-preintegration",
-            "--doppler-preintegration-duration",
-            "0.0002",
-        ]
-    )
+    combined_args = parser.parse_args(["--no-preintegration", "--doppler-preintegration-duration", "0.0002"])
 
     assert default_args.doppler_preintegration_duration == 0.0001
     assert not default_args.no_preintegration
@@ -449,113 +347,60 @@ def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:
     desired_sample_time = 0.5137
     sample_tow_origin = 391_558.0
     prediction = SatellitePrediction(
-        tow=sample_tow_origin + 0.0137,
-        range_rate=0.0,
-        unit_los=np.zeros(3),
-        elevation=np.pi / 4.0,
+        tow=sample_tow_origin + 0.0137, range_rate=0.0, unit_los=np.zeros(3), elevation=np.pi / 4.0
     )
 
-    window = bit_aligned_tracking_window(
-        desired_sample_time,
-        prediction,
-        sample_rate,
-        sample_tow_origin,
-    )
+    window = bit_aligned_tracking_window(desired_sample_time, prediction, sample_rate, sample_tow_origin)
 
     assert window.first_sample == round(0.5 * sample_rate)
     assert window.sample_count == round(0.02 * sample_rate)
     assert np.isclose(window.tow - sample_tow_origin, 0.0)
     measured = TrackingMeasurement(
         prn=7,
-        code_phase=np.mod(
-            window.tow - sample_tow_origin,
-            GPS_CA_CODE_PERIOD,
-        )
-        + 3.0 / sample_rate,
+        code_phase=np.mod(window.tow - sample_tow_origin, GPS_CA_CODE_PERIOD) + 3.0 / sample_rate,
         doppler=0.0,
         cn0=40.0,
         peak_ratio=20.0,
         valid=True,
     )
-    projected = project_measurement_to_sample_time(
-        measured,
-        prediction,
-        window,
-        desired_sample_time,
-    )
+    projected = project_measurement_to_sample_time(measured, prediction, window, desired_sample_time)
 
-    expected = np.mod(
-        prediction.tow - sample_tow_origin + 3.0 / sample_rate,
-        GPS_CA_CODE_PERIOD,
-    )
+    expected = np.mod(prediction.tow - sample_tow_origin + 3.0 / sample_rate, GPS_CA_CODE_PERIOD)
     assert np.isclose(projected.code_phase, expected)
 
 
 def test_tracking_window_scales_signal_tow_by_range_rate() -> None:
     sample_rate = 20_480_000.0
     desired_sample_time = 0.5137
-    prediction = SatellitePrediction(
-        tow=0.0137,
-        range_rate=600.0,
-        unit_los=np.zeros(3),
-        elevation=np.pi / 4.0,
-    )
+    prediction = SatellitePrediction(tow=0.0137, range_rate=600.0, unit_los=np.zeros(3), elevation=np.pi / 4.0)
     time_scale = 1.0 - prediction.range_rate / SPEED_OF_LIGHT
     edge_time = desired_sample_time - prediction.tow / time_scale
 
-    window = bit_aligned_tracking_window(
-        desired_sample_time,
-        prediction,
-        sample_rate,
-    )
+    window = bit_aligned_tracking_window(desired_sample_time, prediction, sample_rate)
 
     assert window.first_sample == ceil(edge_time * sample_rate - 1.0e-9)
-    assert np.isclose(
-        window.tow,
-        prediction.tow
-        + (window.sample_time - desired_sample_time) * time_scale,
-    )
+    assert np.isclose(window.tow, prediction.tow + (window.sample_time - desired_sample_time) * time_scale)
 
 
 def test_tracking_window_accelerates_signal_tow_over_the_bit() -> None:
     sample_rate = 20_480_000.0
     desired_sample_time = 0.5137
     prediction = SatellitePrediction(
-        tow=0.0137,
-        range_rate=0.0,
-        range_acceleration=SPEED_OF_LIGHT,
-        unit_los=np.zeros(3),
-        elevation=np.pi / 4.0,
+        tow=0.0137, range_rate=0.0, range_acceleration=SPEED_OF_LIGHT, unit_los=np.zeros(3), elevation=np.pi / 4.0
     )
-    previous_edge_offset = 1.0 - np.sqrt(
-        1.0 + 2.0 * float(np.mod(prediction.tow, 0.02))
-    )
-    next_edge_offset = 1.0 - np.sqrt(
-        1.0 - 2.0 * (0.02 - float(np.mod(prediction.tow, 0.02)))
-    )
-    expected_first_sample = ceil(
-        (desired_sample_time + previous_edge_offset) * sample_rate - 1.0e-9
-    )
-    expected_stop_sample = ceil(
-        (desired_sample_time + next_edge_offset) * sample_rate - 1.0e-9
-    )
+    previous_edge_offset = 1.0 - np.sqrt(1.0 + 2.0 * float(np.mod(prediction.tow, 0.02)))
+    next_edge_offset = 1.0 - np.sqrt(1.0 - 2.0 * (0.02 - float(np.mod(prediction.tow, 0.02))))
+    expected_first_sample = ceil((desired_sample_time + previous_edge_offset) * sample_rate - 1.0e-9)
+    expected_stop_sample = ceil((desired_sample_time + next_edge_offset) * sample_rate - 1.0e-9)
 
-    window = bit_aligned_tracking_window(
-        desired_sample_time,
-        prediction,
-        sample_rate,
-    )
+    window = bit_aligned_tracking_window(desired_sample_time, prediction, sample_rate)
 
     assert window.first_sample == expected_first_sample
     assert window.sample_count == expected_stop_sample - expected_first_sample
-    projected_tow_offset = (
-        (window.sample_time - desired_sample_time)
-        - 0.5 * (window.sample_time - desired_sample_time) ** 2
-    )
-    assert np.isclose(
-        window.tow,
-        prediction.tow + projected_tow_offset,
-    )
+    projected_tow_offset = (window.sample_time - desired_sample_time) - 0.5 * (
+        window.sample_time - desired_sample_time
+    ) ** 2
+    assert np.isclose(window.tow, prediction.tow + projected_tow_offset)
 
 
 def test_tracking_window_maps_absolute_tow_to_sample_time_origin() -> None:
@@ -563,25 +408,14 @@ def test_tracking_window_maps_absolute_tow_to_sample_time_origin() -> None:
     desired_sample_time = 0.5137
     sample_tow_origin = 391_558.09405969747
     prediction = SatellitePrediction(
-        tow=sample_tow_origin + 0.0137,
-        range_rate=0.0,
-        unit_los=np.zeros(3),
-        elevation=np.pi / 4.0,
+        tow=sample_tow_origin + 0.0137, range_rate=0.0, unit_los=np.zeros(3), elevation=np.pi / 4.0
     )
 
-    window = bit_aligned_tracking_window(
-        desired_sample_time,
-        prediction,
-        sample_rate,
-        sample_tow_origin,
-    )
+    window = bit_aligned_tracking_window(desired_sample_time, prediction, sample_rate, sample_tow_origin)
 
     assert window.first_sample == round(0.5 * sample_rate)
     assert window.sample_count == round(0.02 * sample_rate)
-    assert np.isclose(
-        window.tow - sample_tow_origin,
-        0.0,
-    )
+    assert np.isclose(window.tow - sample_tow_origin, 0.0)
 
 
 def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None:
@@ -600,34 +434,21 @@ def test_tracking_geojson_contains_trajectory_and_epochs(tmp_path: Path) -> None
         )
         for index in range(2)
     )
-    tracking = TrackingResult(
-        initial=cast(SnapshotSolution, None),
-        initial_sample_time=0.0,
-        epochs=epochs,
-    )
+    tracking = TrackingResult(initial=cast(SnapshotSolution, None), initial_sample_time=0.0, epochs=epochs)
 
     output = save_tracking_geojson(tracking, tmp_path / "trajectory.geojson")
     document = json.loads(output.read_text(encoding="utf-8"))
 
     assert document["type"] == "FeatureCollection"
-    assert [feature["geometry"]["type"] for feature in document["features"]] == [
-        "LineString",
-        "Point",
-        "Point",
-    ]
+    assert [feature["geometry"]["type"] for feature in document["features"]] == ["LineString", "Point", "Point"]
     assert document["features"][1]["properties"]["valid_prns"] == [1]
     line = document["features"][0]["geometry"]["coordinates"]
     assert len(line) == 2
     assert line[0][0] < line[0][1]
 
 
-def test_tracking_plot_uses_absolute_shared_z_range(
-    tmp_path: Path, monkeypatch
-) -> None:
-    correlations = [
-        (np.array([1.0, 2.0]), np.array([3.0, 4.0])),
-        (np.array([2.0, 4.0]), np.array([6.0, 8.0])),
-    ]
+def test_tracking_plot_uses_absolute_shared_z_range(tmp_path: Path, monkeypatch) -> None:
+    correlations = [(np.array([1.0, 2.0]), np.array([3.0, 4.0])), (np.array([2.0, 4.0]), np.array([6.0, 8.0]))]
     epochs = tuple(
         TrackingEpoch(
             sample_time=index * 0.1,
@@ -652,10 +473,7 @@ def test_tracking_plot_uses_absolute_shared_z_range(
         for index, (code, doppler) in enumerate(correlations)
     )
     tracking = TrackingResult(
-        initial=cast(
-            SnapshotSolution,
-            type("Initial", (), {"ephemerides": [type("Eph", (), {"prn": 7})()]})(),
-        ),
+        initial=cast(SnapshotSolution, type("Initial", (), {"ephemerides": [type("Eph", (), {"prn": 7})()]})()),
         initial_sample_time=0.0,
         epochs=epochs,
     )
@@ -665,25 +483,19 @@ def test_tracking_plot_uses_absolute_shared_z_range(
         captured.append((figure, filename))
         Path(filename).write_text("<html>plotly</html>", encoding="utf-8")
 
-    monkeypatch.setattr(
-        "vector_receiver.plotting.go.Figure.write_html",
-        write_html_stub,
-    )
+    monkeypatch.setattr("vector_receiver.plotting.go.Figure.write_html", write_html_stub)
     save_tracking_plots(tracking, tmp_path)
 
     figure = captured[0][0]
     assert np.isclose(figure.data[0].cmin, np.sqrt(1.0 * 3.0))
     assert np.isclose(figure.data[0].cmax, np.sqrt(8.0 * 4.0))
     np.testing.assert_allclose(
-        np.asarray(figure.frames[1].data[0].z),
-        np.sqrt(correlations[1][1][:, None] * correlations[1][0][None, :]),
+        np.asarray(figure.frames[1].data[0].z), np.sqrt(correlations[1][1][:, None] * correlations[1][0][None, :])
     )
     assert figure.layout.scene.zaxis.range == (figure.data[0].cmin, figure.data[0].cmax)
 
 
-def test_acquisition_plot_exports_all_searched_prns(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_acquisition_plot_exports_all_searched_prns(tmp_path: Path, monkeypatch) -> None:
     from vector_receiver.acquisition import Acquisition
 
     acquisition = Acquisition(
@@ -693,23 +505,14 @@ def test_acquisition_plot_exports_all_searched_prns(
         doppler=np.array([250.0]),
         cn0=np.array([35.0]),
         doppler_bins=np.array([0.0, 250.0, -250.0]),
-        correlation=np.arange(32 * 3 * 1023, dtype=np.float32).reshape(
-            32, 3, 1023
-        ),
+        correlation=np.arange(32 * 3 * 1023, dtype=np.float32).reshape(32, 3, 1023),
     )
 
     def write_html_stub(_figure, filename, **_kwargs) -> None:
         Path(filename).write_text("<html>plotly</html>", encoding="utf-8")
 
-    monkeypatch.setattr(
-        "vector_receiver.plotting.go.Figure.write_html",
-        write_html_stub,
-    )
-    files = save_acquisition_plots(
-        acquisition,
-        tmp_path,
-        frequency_stride=2,
-    )
+    monkeypatch.setattr("vector_receiver.plotting.go.Figure.write_html", write_html_stub)
+    files = save_acquisition_plots(acquisition, tmp_path, frequency_stride=2)
 
     assert len(files) == 32
     assert files[0] == tmp_path / "prn_01_acquisition.html"

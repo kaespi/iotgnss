@@ -11,16 +11,8 @@ from vector_receiver.constants import (
     NOISE_TAP_OFFSETS,
     TRACKING_CORRELATION_DURATION,
 )
-from vector_receiver.correlation import (
-    _code_samples,
-    _interpolate_peak,
-    correlate_tracking_window,
-)
-from vector_receiver.kalman import (
-    EkfState,
-    propagate_ekf as _propagate_ekf,
-    update_ekf as _update_ekf,
-)
+from vector_receiver.correlation import _code_samples, _interpolate_peak, correlate_tracking_window
+from vector_receiver.kalman import EkfState, propagate_ekf as _propagate_ekf, update_ekf as _update_ekf
 from vector_receiver.models import (
     SatellitePrediction,
     SnapshotSolution,

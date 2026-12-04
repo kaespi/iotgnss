@@ -15,6 +15,16 @@ The implementation is organized by responsibility:
 - `vector_receiver.tracking`: streaming multi-channel orchestration
 - `vector_receiver.output` and `vector_receiver.plotting`: result exports
 
+## Formatting
+
+Python files are formatted with Black using the repository-level 120-column
+configuration. The recommended VS Code extensions and workspace settings
+enable format-on-save automatically. To format from the command line, run:
+
+```powershell
+python\.venv\Scripts\python.exe -m black python
+```
+
 ## Run
 
 From the repository root:

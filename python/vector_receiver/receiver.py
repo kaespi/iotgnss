@@ -20,10 +20,7 @@ class VectorReceiver:
     initial_position: NDArray[np.float64]
 
     def initialize(
-        self,
-        samples: NDArray[np.float32 | np.float64],
-        tow: float,
-        retain_correlations: bool = False,
+        self, samples: NDArray[np.float32 | np.float64], tow: float, retain_correlations: bool = False
     ) -> SnapshotSolution:
         return initialize_snapshot(
             samples,

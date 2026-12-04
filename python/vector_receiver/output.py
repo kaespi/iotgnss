@@ -8,10 +8,7 @@ from .models import TrackingResult
 from .navigation import SPEED_OF_LIGHT, ecef_to_geodetic
 
 
-def save_tracking_solutions(
-    tracking: TrackingResult,
-    filename: str | Path,
-) -> Path:
+def save_tracking_solutions(tracking: TrackingResult, filename: str | Path) -> Path:
     """Write tracking navigation epochs and receiver clock state as CSV."""
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -41,20 +38,13 @@ def save_tracking_solutions(
                     *epoch.velocity,
                     epoch.clock_bias / SPEED_OF_LIGHT,
                     epoch.clock_drift / SPEED_OF_LIGHT,
-                    " ".join(
-                        str(measurement.prn)
-                        for measurement in epoch.measurements
-                        if measurement.valid
-                    ),
+                    " ".join(str(measurement.prn) for measurement in epoch.measurements if measurement.valid),
                 ]
             )
     return destination
 
 
-def save_tracking_geojson(
-    tracking: TrackingResult,
-    filename: str | Path,
-) -> Path:
+def save_tracking_geojson(tracking: TrackingResult, filename: str | Path) -> Path:
     """Write a WGS84 GeoJSON feature collection for the tracked trajectory."""
     if not tracking.epochs:
         raise ValueError("No tracking epochs are available")
@@ -63,11 +53,7 @@ def save_tracking_geojson(
     coordinates: list[list[float]] = []
     for epoch_index, epoch in enumerate(tracking.epochs):
         latitude, longitude, altitude = ecef_to_geodetic(epoch.position)
-        coordinate = [
-            float(np.degrees(longitude)),
-            float(np.degrees(latitude)),
-            float(altitude),
-        ]
+        coordinate = [float(np.degrees(longitude)), float(np.degrees(latitude)), float(altitude)]
         coordinates.append(coordinate)
         features.append(
             {
@@ -81,16 +67,9 @@ def save_tracking_geojson(
                     "speed_m_s": float(np.linalg.norm(epoch.velocity)),
                     "clock_offset_s": float(epoch.clock_bias / SPEED_OF_LIGHT),
                     "clock_drift": float(epoch.clock_drift / SPEED_OF_LIGHT),
-                    "valid_prns": [
-                        int(measurement.prn)
-                        for measurement in epoch.measurements
-                        if measurement.valid
-                    ],
+                    "valid_prns": [int(measurement.prn) for measurement in epoch.measurements if measurement.valid],
                 },
-                "geometry": {
-                    "type": "Point",
-                    "coordinates": coordinate,
-                },
+                "geometry": {"type": "Point", "coordinates": coordinate},
             }
         )
 
@@ -99,25 +78,14 @@ def save_tracking_geojson(
             0,
             {
                 "type": "Feature",
-                "properties": {
-                    "name": "GNSS trajectory",
-                    "coordinate_reference_system": "WGS84",
-                },
-                "geometry": {
-                    "type": "LineString",
-                    "coordinates": coordinates,
-                },
+                "properties": {"name": "GNSS trajectory", "coordinate_reference_system": "WGS84"},
+                "geometry": {"type": "LineString", "coordinates": coordinates},
             },
         )
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(
-        json.dumps(
-            {"type": "FeatureCollection", "features": features},
-            indent=2,
-            allow_nan=False,
-        )
-        + "\n",
+        json.dumps({"type": "FeatureCollection", "features": features}, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",
     )
     return destination

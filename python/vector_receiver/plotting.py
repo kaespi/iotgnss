@@ -10,16 +10,12 @@ from .models import TrackingResult
 
 
 def save_acquisition_plots(
-    acquisition: Acquisition,
-    output_directory: str | Path,
-    code_window_chips: int = 24,
-    frequency_stride: int = 1,
+    acquisition: Acquisition, output_directory: str | Path, code_window_chips: int = 24, frequency_stride: int = 1
 ) -> list[Path]:
     """Save an interactive 3-D acquisition surface for every searched PRN."""
     if acquisition.doppler_bins is None or acquisition.correlation is None:
         raise ValueError(
-            "Acquisition correlation data is unavailable; "
-            "run acquisition with retain_correlations=True"
+            "Acquisition correlation data is unavailable; " "run acquisition with retain_correlations=True"
         )
     if code_window_chips < 1 or frequency_stride < 1:
         raise ValueError("plot window and stride must be positive")
@@ -35,14 +31,9 @@ def save_acquisition_plots(
     saved: list[Path] = []
     for satellite_index, satellite_correlation in enumerate(acquisition.correlation):
         prn = satellite_index + 1
-        doppler_row, peak_index = np.unravel_index(
-            np.argmax(satellite_correlation), satellite_correlation.shape
-        )
+        doppler_row, peak_index = np.unravel_index(np.argmax(satellite_correlation), satellite_correlation.shape)
         phase_indices = np.mod(peak_index + offsets, code_length)
-        code_phase = np.mod(
-            code_length / chip_rate - (peak_index + offsets + 1) / chip_rate,
-            code_length / chip_rate,
-        )
+        code_phase = np.mod(code_length / chip_rate - (peak_index + offsets + 1) / chip_rate, code_length / chip_rate)
         phase_order = np.argsort(code_phase)
         surface = satellite_correlation[doppler_order][::frequency_stride]
         surface = surface[:, phase_indices][:, phase_order]
@@ -60,10 +51,7 @@ def save_acquisition_plots(
                 f"C/N0 {acquisition.cn0[hit_index]:.1f} dB-Hz)"
             )
         else:
-            title = (
-                f"GPS PRN {prn} acquisition - not detected "
-                f"(peak {peak_doppler:.0f} Hz)"
-            )
+            title = f"GPS PRN {prn} acquisition - not detected " f"(peak {peak_doppler:.0f} Hz)"
 
         figure = go.Figure(
             data=[
@@ -86,26 +74,17 @@ def save_acquisition_plots(
             margin={"l": 0, "r": 0, "b": 0, "t": 50},
         )
         filename = destination / f"prn_{prn:02d}_acquisition.html"
-        figure.write_html(
-            filename,
-            include_plotlyjs=True,
-            full_html=True,
-            config={"responsive": True},
-        )
+        figure.write_html(filename, include_plotlyjs=True, full_html=True, config={"responsive": True})
         saved.append(filename)
     return saved
 
 
-def save_tracking_plots(
-    tracking: TrackingResult,
-    output_directory: str | Path,
-) -> list[Path]:
+def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) -> list[Path]:
     """Save a slider-driven correlation surface for every tracked PRN."""
     if not tracking.epochs:
         raise ValueError("No tracking epochs are available")
     if any(
-        measurement.code_correlation is None
-        or measurement.doppler_correlation is None
+        measurement.code_correlation is None or measurement.doppler_correlation is None
         for epoch in tracking.epochs
         for measurement in epoch.measurements
     ):
@@ -121,12 +100,7 @@ def save_tracking_plots(
             code = measurement.code_correlation
             doppler = measurement.doppler_correlation
             assert code is not None and doppler is not None
-            surfaces.append(
-                np.sqrt(
-                    doppler[:, None] * code[None, :],
-                    dtype=np.float64,
-                ).astype(np.float32)
-            )
+            surfaces.append(np.sqrt(doppler[:, None] * code[None, :], dtype=np.float64).astype(np.float32))
         z_min = float(min(np.min(surface) for surface in surfaces))
         z_max = float(max(np.max(surface) for surface in surfaces))
 
@@ -169,36 +143,18 @@ def save_tracking_plots(
                 "zaxis_title": "Absolute correlation",
                 "zaxis": {"range": [z_min, z_max]},
             },
-            sliders=[
-                {
-                    "active": 0,
-                    "currentvalue": {"prefix": "TOW [s]: "},
-                    "steps": steps,
-                }
-            ],
+            sliders=[{"active": 0, "currentvalue": {"prefix": "TOW [s]: "}, "steps": steps}],
             updatemenus=[
                 {
                     "type": "buttons",
                     "buttons": [
                         {
-                            "args": [
-                                None,
-                                {
-                                    "frame": {"duration": 150, "redraw": True},
-                                    "fromcurrent": True,
-                                },
-                            ],
+                            "args": [None, {"frame": {"duration": 150, "redraw": True}, "fromcurrent": True}],
                             "label": "Play",
                             "method": "animate",
                         },
                         {
-                            "args": [
-                                [None],
-                                {
-                                    "frame": {"duration": 0, "redraw": True},
-                                    "mode": "immediate",
-                                },
-                            ],
+                            "args": [[None], {"frame": {"duration": 0, "redraw": True}, "mode": "immediate"}],
                             "label": "Pause",
                             "method": "animate",
                         },
@@ -208,11 +164,6 @@ def save_tracking_plots(
             margin={"l": 0, "r": 0, "b": 0, "t": 50},
         )
         filename = destination / f"prn_{int(prn):02d}_tracking.html"
-        figure.write_html(
-            filename,
-            include_plotlyjs=True,
-            full_html=True,
-            config={"responsive": True},
-        )
+        figure.write_html(filename, include_plotlyjs=True, full_html=True, config={"responsive": True})
         saved.append(filename)
     return saved

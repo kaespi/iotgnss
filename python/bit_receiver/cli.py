@@ -10,22 +10,9 @@ from .output import resolved_bit_count, save_navigation_bits
 from .plotting import save_bit_plots
 from .receiver import track_navigation_bits
 
-
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_STREAM = (
-    DEFAULT_ROOT
-    / "matlab"
-    / "snapshotReceiver"
-    / "testdata"
-    / "sxnsr_test_data_flight.stream"
-)
-DEFAULT_NAV = (
-    DEFAULT_ROOT
-    / "matlab"
-    / "snapshotReceiver"
-    / "testdata"
-    / "sxnsr_test_data_flight.12n"
-)
+DEFAULT_STREAM = DEFAULT_ROOT / "matlab" / "snapshotReceiver" / "testdata" / "sxnsr_test_data_flight.stream"
+DEFAULT_NAV = DEFAULT_ROOT / "matlab" / "snapshotReceiver" / "testdata" / "sxnsr_test_data_flight.12n"
 
 
 def _vector(value: str) -> np.ndarray:
@@ -36,50 +23,28 @@ def _vector(value: str) -> np.ndarray:
 
 
 def _create_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Standalone GPS L1 C/A navigation-bit receiver"
-    )
+    parser = argparse.ArgumentParser(description="Standalone GPS L1 C/A navigation-bit receiver")
     parser.add_argument("--samples", type=Path, default=DEFAULT_STREAM)
     parser.add_argument("--nav", type=Path, default=DEFAULT_NAV)
     parser.add_argument("--sample-rate", type=float, default=20_480_000.0)
-    parser.add_argument(
-        "--intermediate-frequency",
-        type=float,
-        default=5_499_998.47412109,
-    )
-    parser.add_argument(
-        "--offset",
-        type=float,
-        default=0.0,
-        help="offset into the samples file in seconds",
-    )
+    parser.add_argument("--intermediate-frequency", type=float, default=5_499_998.47412109)
+    parser.add_argument("--offset", type=float, default=0.0, help="offset into the samples file in seconds")
     parser.add_argument(
         "--acquisition-duration",
         type=float,
         default=0.02,
         help="snapshot acquisition duration in seconds (default: 0.02)",
     )
-    parser.add_argument(
-        "--duration",
-        type=float,
-        default=6.0,
-        help="seconds of independent bit tracking (default: 6)",
-    )
+    parser.add_argument("--duration", type=float, default=6.0, help="seconds of independent bit tracking (default: 6)")
     parser.add_argument("--tow", type=float, default=391_558.1)
     parser.add_argument(
-        "--minimum-cn0",
-        type=float,
-        default=20.0,
-        help="minimum C/N0 in dB-Hz for a reliable bit (default: 20)",
+        "--minimum-cn0", type=float, default=20.0, help="minimum C/N0 in dB-Hz for a reliable bit (default: 20)"
     )
     parser.add_argument(
         "--minimum-phase-confidence",
         type=float,
         default=0.2,
-        help=(
-            "minimum |Re(z)|/|z| for coherent or differential bit decision "
-            "(default: 0.2)"
-        ),
+        help=("minimum |Re(z)|/|z| for coherent or differential bit decision " "(default: 0.2)"),
     )
     parser.add_argument(
         "--polarity",
@@ -116,15 +81,8 @@ def _create_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = _create_parser().parse_args()
-    samples = load_samples_sxnsr(
-        args.samples,
-        args.sample_rate,
-        args.acquisition_duration,
-        offset=args.offset,
-    )
-    initial_sample_time = (
-        int(args.sample_rate * args.offset) / args.sample_rate
-    )
+    samples = load_samples_sxnsr(args.samples, args.sample_rate, args.acquisition_duration, offset=args.offset)
+    initial_sample_time = int(args.sample_rate * args.offset) / args.sample_rate
     initial = initialize_snapshot(
         samples,
         args.sample_rate,
@@ -144,9 +102,7 @@ def main() -> None:
         args.minimum_cn0,
         args.polarity,
         progress_callback=lambda channel, bit, channels: (
-            print(f"channel {channel + 1}/{channels}: {bit} bits")
-            if bit % 50 == 0
-            else None
+            print(f"channel {channel + 1}/{channels}: {bit} bits") if bit % 50 == 0 else None
         ),
         doppler_preintegration_duration=args.doppler_preintegration_duration,
         minimum_phase_confidence=args.minimum_phase_confidence,
@@ -156,19 +112,10 @@ def main() -> None:
     for channel in result.channels:
         parity_good = sum(check.valid for check in channel.parity_checks)
         weak_bits = sum(
-            not observation.bit_valid
-            and observation.cn0 >= args.minimum_cn0
-            for observation in channel.observations
+            not observation.bit_valid and observation.cn0 >= args.minimum_cn0 for observation in channel.observations
         )
-        low_cn0_bits = sum(
-            observation.cn0 < args.minimum_cn0
-            for observation in channel.observations
-        )
-        polarity_status = (
-            "resolved"
-            if channel.inversion is not None
-            else "relative; possible global inversion"
-        )
+        low_cn0_bits = sum(observation.cn0 < args.minimum_cn0 for observation in channel.observations)
+        polarity_status = "resolved" if channel.inversion is not None else "relative; possible global inversion"
         print(
             f"PRN {channel.prn:02d}: "
             f"{resolved_bit_count(channel)}/{len(channel.observations)} bits, "

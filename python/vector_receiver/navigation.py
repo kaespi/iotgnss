@@ -5,7 +5,6 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-
 EARTH_ROTATION_RATE = 7.2921151467e-5
 EARTH_GRAVITATIONAL_CONSTANT = 3.986004418e14
 RELATIVISTIC_CONSTANT = -4.442807633e-10
@@ -63,13 +62,9 @@ def parse_rinex_navigation(
     data_start = 0
     for index, line in enumerate(lines):
         if "ION ALPHA" in line:
-            alpha = np.array(
-                [_rinex_float(line[start : start + 12]) for start in (2, 14, 26, 38)]
-            )
+            alpha = np.array([_rinex_float(line[start : start + 12]) for start in (2, 14, 26, 38)])
         elif "ION BETA" in line:
-            beta = np.array(
-                [_rinex_float(line[start : start + 12]) for start in (2, 14, 26, 38)]
-            )
+            beta = np.array([_rinex_float(line[start : start + 12]) for start in (2, 14, 26, 38)])
         elif "END OF HEADER" in line:
             data_start = index + 1
             break
@@ -132,9 +127,7 @@ def parse_rinex_navigation(
     return selected, day_of_year, alpha, beta
 
 
-def satellite_position(
-    tow: float, eph: Ephemeris
-) -> tuple[NDArray[np.float64], float, NDArray[np.float64], float]:
+def satellite_position(tow: float, eph: Ephemeris) -> tuple[NDArray[np.float64], float, NDArray[np.float64], float]:
     semimajor_axis = eph.rootA * eph.rootA
     time_since_epoch = tow - eph.t_oe
     mean_motion = np.sqrt(EARTH_GRAVITATIONAL_CONSTANT / semimajor_axis**3) + eph.deltan
@@ -144,35 +137,19 @@ def satellite_position(
     for _ in range(6):
         eccentric_anomaly = mean_anomaly + eph.e * np.sin(eccentric_anomaly)
 
-    relativistic_delay = (
-        RELATIVISTIC_CONSTANT * eph.e * eph.rootA * np.sin(eccentric_anomaly)
-    )
-    true_anomaly = np.arctan2(
-        np.sqrt(1.0 - eph.e**2) * np.sin(eccentric_anomaly),
-        np.cos(eccentric_anomaly) - eph.e,
-    )
+    relativistic_delay = RELATIVISTIC_CONSTANT * eph.e * eph.rootA * np.sin(eccentric_anomaly)
+    true_anomaly = np.arctan2(np.sqrt(1.0 - eph.e**2) * np.sin(eccentric_anomaly), np.cos(eccentric_anomaly) - eph.e)
     argument = true_anomaly + eph.omega
-    corrected_u = (
-        argument
-        + eph.C_uc * np.cos(2.0 * argument)
-        + eph.C_us * np.sin(2.0 * argument)
-    )
+    corrected_u = argument + eph.C_uc * np.cos(2.0 * argument) + eph.C_us * np.sin(2.0 * argument)
     radius = (
         semimajor_axis * (1.0 - eph.e * np.cos(eccentric_anomaly))
         + eph.C_rc * np.cos(2.0 * argument)
         + eph.C_rs * np.sin(2.0 * argument)
     )
     inclination = (
-        eph.i_0
-        + eph.iDot * time_since_epoch
-        + eph.C_ic * np.cos(2.0 * argument)
-        + eph.C_is * np.sin(2.0 * argument)
+        eph.i_0 + eph.iDot * time_since_epoch + eph.C_ic * np.cos(2.0 * argument) + eph.C_is * np.sin(2.0 * argument)
     )
-    node = (
-        eph.Omega_0
-        + (eph.omegaDot - EARTH_ROTATION_RATE) * time_since_epoch
-        - EARTH_ROTATION_RATE * eph.t_oe
-    )
+    node = eph.Omega_0 + (eph.omegaDot - EARTH_ROTATION_RATE) * time_since_epoch - EARTH_ROTATION_RATE * eph.t_oe
 
     cos_u, sin_u = np.cos(corrected_u), np.sin(corrected_u)
     cos_node, sin_node = np.cos(node), np.sin(node)
@@ -186,22 +163,11 @@ def satellite_position(
     )
 
     eccentric_rate = mean_motion / (1.0 - eph.e * np.cos(eccentric_anomaly))
-    true_anomaly_rate = (
-        np.sqrt(1.0 - eph.e**2)
-        * eccentric_rate
-        / (1.0 - eph.e * np.cos(eccentric_anomaly))
-    )
+    true_anomaly_rate = np.sqrt(1.0 - eph.e**2) * eccentric_rate / (1.0 - eph.e * np.cos(eccentric_anomaly))
     argument_rate = true_anomaly_rate
-    u_rate = argument_rate * (
-        1.0
-        + 2.0
-        * (eph.C_us * np.cos(2.0 * argument) - eph.C_uc * np.sin(2.0 * argument))
-    )
-    radius_rate = (
-        semimajor_axis * eph.e * np.sin(eccentric_anomaly) * eccentric_rate
-        + 2.0
-        * argument_rate
-        * (eph.C_rs * np.cos(2.0 * argument) - eph.C_rc * np.sin(2.0 * argument))
+    u_rate = argument_rate * (1.0 + 2.0 * (eph.C_us * np.cos(2.0 * argument) - eph.C_uc * np.sin(2.0 * argument)))
+    radius_rate = semimajor_axis * eph.e * np.sin(eccentric_anomaly) * eccentric_rate + 2.0 * argument_rate * (
+        eph.C_rs * np.cos(2.0 * argument) - eph.C_rc * np.sin(2.0 * argument)
     )
     inclination_rate = eph.iDot + 2.0 * argument_rate * (
         eph.C_is * np.cos(2.0 * argument) - eph.C_ic * np.sin(2.0 * argument)
@@ -219,26 +185,17 @@ def satellite_position(
             + orbital_y_rate * cos_i * cos_node
             - radius * sin_u * sin_i * cos_node * inclination_rate
             + position[0] * node_rate,
-            orbital_y_rate * sin_i
-            + radius * sin_u * cos_i * inclination_rate,
+            orbital_y_rate * sin_i + radius * sin_u * cos_i * inclination_rate,
         ]
     )
 
     clock_time = tow - eph.t_oc
-    clock_bias = (
-        eph.a_f0
-        + eph.a_f1 * clock_time
-        + eph.a_f2 * clock_time**2
-        - eph.T_GD
-        + relativistic_delay
-    )
+    clock_bias = eph.a_f0 + eph.a_f1 * clock_time + eph.a_f2 * clock_time**2 - eph.T_GD + relativistic_delay
     clock_drift = eph.a_f1 + eph.a_f2 * clock_time
     return position, clock_bias, velocity, clock_drift
 
 
-def earth_rotation_compensation(
-    position: NDArray[np.float64], travel_time: float
-) -> NDArray[np.float64]:
+def earth_rotation_compensation(position: NDArray[np.float64], travel_time: float) -> NDArray[np.float64]:
     angle = EARTH_ROTATION_RATE * travel_time
     cosine, sine = np.cos(angle), np.sin(angle)
     rotation = np.array([[cosine, sine, 0.0], [-sine, cosine, 0.0], [0.0, 0.0, 1.0]])
@@ -257,19 +214,14 @@ def ecef_to_geodetic(position: NDArray[np.float64]) -> tuple[float, float, float
     longitude = np.arctan2(y, x)
     latitude = np.arctan2(
         z + second_eccentricity_squared * semiminor_axis * np.sin(theta) ** 3,
-        radial
-        - eccentricity_squared * semimajor_axis * np.cos(theta) ** 3,
+        radial - eccentricity_squared * semimajor_axis * np.cos(theta) ** 3,
     )
-    prime_vertical_radius = semimajor_axis / np.sqrt(
-        1.0 - eccentricity_squared * np.sin(latitude) ** 2
-    )
+    prime_vertical_radius = semimajor_axis / np.sqrt(1.0 - eccentricity_squared * np.sin(latitude) ** 2)
     altitude = radial / np.cos(latitude) - prime_vertical_radius
     return float(latitude), float(longitude), float(altitude)
 
 
-def azimuth_elevation(
-    receiver: NDArray[np.float64], line_of_sight: NDArray[np.float64]
-) -> tuple[float, float]:
+def azimuth_elevation(receiver: NDArray[np.float64], line_of_sight: NDArray[np.float64]) -> tuple[float, float]:
     latitude, longitude, _ = ecef_to_geodetic(receiver)
     sin_lat, cos_lat = np.sin(latitude), np.cos(latitude)
     sin_lon, cos_lon = np.sin(longitude), np.cos(longitude)
@@ -281,9 +233,7 @@ def azimuth_elevation(
         ]
     )
     east, north, up = ecef_to_enu @ line_of_sight
-    return float(np.mod(np.arctan2(east, north), 2.0 * np.pi)), float(
-        np.arctan2(up, np.hypot(east, north))
-    )
+    return float(np.mod(np.arctan2(east, north), 2.0 * np.pi)), float(np.arctan2(up, np.hypot(east, north)))
 
 
 def ionospheric_delay(
@@ -298,33 +248,19 @@ def ionospheric_delay(
     if alpha.size < 4 or beta.size < 4:
         return 0.0
     earth_center_angle = 0.0137 / (elevation / np.pi + 0.11) - 0.022
-    ionosphere_latitude = np.clip(
-        latitude / np.pi + earth_center_angle * np.cos(azimuth), -0.416, 0.416
+    ionosphere_latitude = np.clip(latitude / np.pi + earth_center_angle * np.cos(azimuth), -0.416, 0.416)
+    ionosphere_longitude = longitude / np.pi + earth_center_angle * np.sin(azimuth) / np.cos(
+        ionosphere_latitude * np.pi
     )
-    ionosphere_longitude = (
-        longitude / np.pi
-        + earth_center_angle
-        * np.sin(azimuth)
-        / np.cos(ionosphere_latitude * np.pi)
-    )
-    geomagnetic_latitude = ionosphere_latitude + 0.064 * np.cos(
-        (ionosphere_longitude - 1.617) * np.pi
-    )
+    geomagnetic_latitude = ionosphere_latitude + 0.064 * np.cos((ionosphere_longitude - 1.617) * np.pi)
     local_time = np.mod(43_200.0 * ionosphere_longitude + tow, 86_400.0)
-    period = max(
-        72_000.0,
-        np.polynomial.polynomial.polyval(geomagnetic_latitude, beta),
-    )
+    period = max(72_000.0, np.polynomial.polynomial.polyval(geomagnetic_latitude, beta))
     phase = 2.0 * np.pi * (local_time - 50_400.0) / period
-    amplitude = max(
-        0.0, np.polynomial.polynomial.polyval(geomagnetic_latitude, alpha)
-    )
+    amplitude = max(0.0, np.polynomial.polynomial.polyval(geomagnetic_latitude, alpha))
     obliquity = 1.0 + 16.0 * (0.53 - elevation / np.pi) ** 3
     delay_seconds = 5.0e-9
     if abs(phase) < 1.57:
-        delay_seconds += amplitude * (
-            1.0 - phase**2 / 2.0 + phase**4 / 24.0
-        )
+        delay_seconds += amplitude * (1.0 - phase**2 / 2.0 + phase**4 / 24.0)
     return float(obliquity * SPEED_OF_LIGHT * delay_seconds)
 
 
@@ -335,9 +271,7 @@ def mops_mapping_function(elevation: float) -> float:
     return float(mapping)
 
 
-def mops_zenith_delay(
-    latitude: float, altitude: float, day_of_year: int
-) -> tuple[float, float]:
+def mops_zenith_delay(latitude: float, altitude: float, day_of_year: int) -> tuple[float, float]:
     latitude_grid = np.array([15.0, 30.0, 45.0, 60.0, 75.0])
     nominal = np.array(
         [
@@ -367,15 +301,9 @@ def mops_zenith_delay(
     else:
         upper = int(np.searchsorted(latitude_grid, latitude_degrees))
         lower = upper - 1
-        fraction = (latitude_degrees - latitude_grid[lower]) / (
-            latitude_grid[upper] - latitude_grid[lower]
-        )
-        interpolated_nominal = nominal[:, lower] + fraction * (
-            nominal[:, upper] - nominal[:, lower]
-        )
-        interpolated_seasonal = seasonal[:, lower] + fraction * (
-            seasonal[:, upper] - seasonal[:, lower]
-        )
+        fraction = (latitude_degrees - latitude_grid[lower]) / (latitude_grid[upper] - latitude_grid[lower])
+        interpolated_nominal = nominal[:, lower] + fraction * (nominal[:, upper] - nominal[:, lower])
+        interpolated_seasonal = seasonal[:, lower] + fraction * (seasonal[:, upper] - seasonal[:, lower])
         parameters = interpolated_nominal - interpolated_seasonal * common
 
     pressure, temperature, water_pressure, lapse, lambda_value = parameters
@@ -385,22 +313,12 @@ def mops_zenith_delay(
         * 382_000.0
         * gas_constant
         * water_pressure
-        / (
-            (
-                gravity_altitude * (lambda_value + 1.0)
-                - lapse * gas_constant
-            )
-            * temperature
-        )
+        / ((gravity_altitude * (lambda_value + 1.0) - lapse * gas_constant) * temperature)
     )
     dry = 1.0e-6 * 77.604 * gas_constant * pressure / gravity_altitude
     factor = 1.0 - lapse * altitude / temperature
     return (
-        float(
-            factor
-            ** (-1.0 + (lambda_value + 1.0) * gravity / (gas_constant * lapse))
-            * wet
-        ),
+        float(factor ** (-1.0 + (lambda_value + 1.0) * gravity / (gas_constant * lapse)) * wet),
         float(factor ** (gravity / (gas_constant * lapse)) * dry),
     )
 
@@ -418,9 +336,7 @@ def coarse_pvt(
     day_of_year: int,
 ) -> tuple[float, NDArray[np.float64], float, NDArray[np.float64], float]:
     if len(ephemerides) < 4:
-        raise ValueError(
-            f"At least four ephemerides are required, got {len(ephemerides)}"
-        )
+        raise ValueError(f"At least four ephemerides are required, got {len(ephemerides)}")
 
     satellite_count = len(ephemerides)
     position = np.asarray(initial_position, dtype=np.float64).reshape(3).copy()
@@ -436,16 +352,12 @@ def coarse_pvt(
     geometry = np.ones((satellite_count, 5))
 
     for index, eph in enumerate(ephemerides):
-        satellite_position_ecef, satellite_clock_bias, _, _ = satellite_position(
-            tow - 0.065, eph
-        )
+        satellite_position_ecef, satellite_clock_bias, _, _ = satellite_position(tow - 0.065, eph)
         pseudorange_estimates[index] = (
-            np.linalg.norm(position - satellite_position_ecef)
-            - SPEED_OF_LIGHT * satellite_clock_bias
+            np.linalg.norm(position - satellite_position_ecef) - SPEED_OF_LIGHT * satellite_clock_bias
         )
     millisecond_ambiguities[0] = np.round(
-        (pseudorange_estimates[0] - pseudorange_measurements[0])
-        / ambiguity_distance[0]
+        (pseudorange_estimates[0] - pseudorange_measurements[0]) / ambiguity_distance[0]
     )
 
     weights = None
@@ -455,39 +367,23 @@ def coarse_pvt(
         if atmosphere:
             latitude, longitude, altitude = ecef_to_geodetic(position)
         for index, eph in enumerate(ephemerides):
-            (
-                satellite,
-                satellite_clock_bias,
-                satellite_velocity,
-                satellite_clock_drift,
-            ) = satellite_position(
-                tow - pseudorange_estimates[index] / SPEED_OF_LIGHT,
-                eph,
+            satellite, satellite_clock_bias, satellite_velocity, satellite_clock_drift = satellite_position(
+                tow - pseudorange_estimates[index] / SPEED_OF_LIGHT, eph
             )
-            satellite = earth_rotation_compensation(
-                satellite, np.linalg.norm(position - satellite) / SPEED_OF_LIGHT
-            )
+            satellite = earth_rotation_compensation(satellite, np.linalg.norm(position - satellite) / SPEED_OF_LIGHT)
             line_of_sight = position - satellite
             unit_los = line_of_sight / np.linalg.norm(line_of_sight)
             geometry[index, :3] = unit_los
             geometry[index, 4] = -unit_los @ satellite_velocity
-            geometric_estimates[index] = (
-                np.linalg.norm(line_of_sight) - SPEED_OF_LIGHT * satellite_clock_bias
-            )
+            geometric_estimates[index] = np.linalg.norm(line_of_sight) - SPEED_OF_LIGHT * satellite_clock_bias
 
             atmospheric_correction = 0.0
             if atmosphere:
                 azimuth, elevation = azimuth_elevation(position, -line_of_sight)
-                pseudorange_variance[index] = (
-                    10.0 ** (-cn0[index] / 10.0) / np.sin(elevation) ** 2
-                )
-                atmospheric_correction += ionospheric_delay(
-                    tow, alpha, beta, azimuth, elevation, latitude, longitude
-                )
+                pseudorange_variance[index] = 10.0 ** (-cn0[index] / 10.0) / np.sin(elevation) ** 2
+                atmospheric_correction += ionospheric_delay(tow, alpha, beta, azimuth, elevation, latitude, longitude)
                 wet, dry = mops_zenith_delay(latitude, altitude, day_of_year)
-                atmospheric_correction += mops_mapping_function(elevation) * (
-                    wet + dry
-                )
+                atmospheric_correction += mops_mapping_function(elevation) * (wet + dry)
             pseudorange_estimates[index] = (
                 np.linalg.norm(line_of_sight)
                 + clock_bias
@@ -511,9 +407,7 @@ def coarse_pvt(
         weights = 1.0 / pseudorange_variance
         weighted_geometry = geometry * np.sqrt(weights)[:, None]
         weighted_residual = (
-            pseudorange_measurements
-            + millisecond_ambiguities * ambiguity_distance
-            - pseudorange_estimates
+            pseudorange_measurements + millisecond_ambiguities * ambiguity_distance - pseudorange_estimates
         ) * np.sqrt(weights)
         update = np.linalg.lstsq(weighted_geometry, weighted_residual, rcond=None)[0]
         if not np.all(np.isfinite(update)):
@@ -531,7 +425,5 @@ def coarse_pvt(
         + SPEED_OF_LIGHT * satellite_clock_drifts
     )
     velocity_geometry = geometry[:, :4] * np.sqrt(weights)[:, None]
-    velocity_update = np.linalg.lstsq(
-        velocity_geometry, range_rate_measurements * np.sqrt(weights), rcond=None
-    )[0]
+    velocity_update = np.linalg.lstsq(velocity_geometry, range_rate_measurements * np.sqrt(weights), rcond=None)[0]
     return tow, position, clock_bias, velocity_update[:3], velocity_update[3]

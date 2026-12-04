@@ -22,12 +22,8 @@ def propagate_ekf(state: EkfState, elapsed: float) -> None:
     process_noise = np.zeros((8, 8))
     acceleration_noise = 2.0**2
     clock_acceleration_noise = 1.0**2
-    process_noise[0:3, 0:3] = np.eye(3) * (
-        acceleration_noise * elapsed**4 / 4.0
-    )
-    process_noise[0:3, 3:6] = np.eye(3) * (
-        acceleration_noise * elapsed**3 / 2.0
-    )
+    process_noise[0:3, 0:3] = np.eye(3) * (acceleration_noise * elapsed**4 / 4.0)
+    process_noise[0:3, 3:6] = np.eye(3) * (acceleration_noise * elapsed**3 / 2.0)
     process_noise[3:6, 0:3] = process_noise[0:3, 3:6]
     process_noise[3:6, 3:6] = np.eye(3) * acceleration_noise * elapsed**2
     process_noise[6, 6] = clock_acceleration_noise * elapsed**4 / 4.0
@@ -53,16 +49,11 @@ def update_ekf(
     rows: list[NDArray[np.float64]] = []
     variances: list[float] = []
     for prediction, measurement in zip(predictions, measurements):
-        predicted_code_phase = np.mod(
-            prediction.tow - sample_tow_origin,
-            GPS_CA_CODE_PERIOD,
+        predicted_code_phase = np.mod(prediction.tow - sample_tow_origin, GPS_CA_CODE_PERIOD)
+        code_residual = (
+            np.mod(predicted_code_phase - measurement.code_phase + GPS_CA_CODE_PERIOD / 2.0, GPS_CA_CODE_PERIOD)
+            - GPS_CA_CODE_PERIOD / 2.0
         )
-        code_residual = np.mod(
-            predicted_code_phase
-            - measurement.code_phase
-            + GPS_CA_CODE_PERIOD / 2.0,
-            GPS_CA_CODE_PERIOD,
-        ) - GPS_CA_CODE_PERIOD / 2.0
         residuals.append(code_residual * SPEED_OF_LIGHT)
         pseudorange_row = np.zeros(8)
         pseudorange_row[:3] = prediction.unit_los
@@ -71,9 +62,7 @@ def update_ekf(
         ratio = max(measurement.peak_ratio, 1.0)
         variances.append(max((SPEED_OF_LIGHT / sample_rate / ratio) ** 2, 5.0**2))
 
-        measured_range_rate = (
-            -SPEED_OF_LIGHT / GPS_L1_FREQUENCY * measurement.doppler
-        )
+        measured_range_rate = -SPEED_OF_LIGHT / GPS_L1_FREQUENCY * measurement.doppler
         residuals.append(measured_range_rate - prediction.range_rate)
         range_rate_row = np.zeros(8)
         range_rate_row[3:6] = prediction.unit_los
@@ -85,16 +74,8 @@ def update_ekf(
     observation = np.asarray(rows)
     residual = np.asarray(residuals)
     measurement_covariance = np.diag(variances)
-    innovation_covariance = (
-        observation @ state.covariance @ observation.T + measurement_covariance
-    )
-    gain = np.linalg.solve(
-        innovation_covariance,
-        observation @ state.covariance,
-    ).T
+    innovation_covariance = observation @ state.covariance @ observation.T + measurement_covariance
+    gain = np.linalg.solve(innovation_covariance, observation @ state.covariance).T
     state.value += gain @ residual
     identity = np.eye(8) - gain @ observation
-    state.covariance = (
-        identity @ state.covariance @ identity.T
-        + gain @ measurement_covariance @ gain.T
-    )
+    state.covariance = identity @ state.covariance @ identity.T + gain @ measurement_covariance @ gain.T

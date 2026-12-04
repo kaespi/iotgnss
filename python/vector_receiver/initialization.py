@@ -26,19 +26,12 @@ def _consistent_measurement_score(
     residuals = np.empty(len(ephemerides))
     for index, ephemeris in enumerate(ephemerides):
         satellite, satellite_clock, _, _ = satellite_position(tow, ephemeris)
-        satellite = earth_rotation_compensation(
-            satellite, np.linalg.norm(position - satellite) / SPEED_OF_LIGHT
-        )
-        predicted = (
-            np.linalg.norm(position - satellite)
-            + clock_bias
-            - SPEED_OF_LIGHT * satellite_clock
-        )
+        satellite = earth_rotation_compensation(satellite, np.linalg.norm(position - satellite) / SPEED_OF_LIGHT)
+        predicted = np.linalg.norm(position - satellite) + clock_bias - SPEED_OF_LIGHT * satellite_clock
         measured = (ambiguity[index] - code_phase[index]) * SPEED_OF_LIGHT
         ambiguity_distance = ambiguity[index] * SPEED_OF_LIGHT
         residuals[index] = (
-            np.mod(measured - predicted + ambiguity_distance / 2.0, ambiguity_distance)
-            - ambiguity_distance / 2.0
+            np.mod(measured - predicted + ambiguity_distance / 2.0, ambiguity_distance) - ambiguity_distance / 2.0
         )
     return float(np.median(np.abs(residuals)))
 
@@ -61,9 +54,7 @@ def _robust_coarse_pvt(
     cn064 = np.asarray(cn0, dtype=np.float64)
     keep = np.ones(len(ephemerides), dtype=bool)
     while True:
-        current_ephemerides = [
-            eph for eph, included in zip(ephemerides, keep) if included
-        ]
+        current_ephemerides = [eph for eph, included in zip(ephemerides, keep) if included]
         current_code = code_phase64[keep]
         current_ambiguity = ambiguity64[keep]
         current_doppler = doppler64[keep]
@@ -83,12 +74,7 @@ def _robust_coarse_pvt(
         if np.count_nonzero(keep) <= 5:
             return result
         score = _consistent_measurement_score(
-            result[0],
-            result[1],
-            result[2],
-            current_ephemerides,
-            current_code,
-            current_ambiguity,
+            result[0], result[1], result[2], current_ephemerides, current_code, current_ambiguity
         )
 
         best_index = -1
@@ -97,11 +83,7 @@ def _robust_coarse_pvt(
         for local_index, global_index in enumerate(included_indices):
             trial_keep = np.ones(included_indices.size, dtype=bool)
             trial_keep[local_index] = False
-            trial_ephemerides = [
-                eph
-                for eph, included in zip(current_ephemerides, trial_keep)
-                if included
-            ]
+            trial_ephemerides = [eph for eph, included in zip(current_ephemerides, trial_keep) if included]
             trial_result = coarse_pvt(
                 tow,
                 initial_position,
@@ -141,20 +123,11 @@ def initialize_snapshot(
     retain_correlations: bool = False,
 ) -> SnapshotSolution:
     """Acquire satellites and produce the state used to seed vector tracking."""
-    acquisition = acquire(
-        samples,
-        sample_rate,
-        intermediate_frequency,
-        retain_correlations=retain_correlations,
-    )
+    acquisition = acquire(samples, sample_rate, intermediate_frequency, retain_correlations=retain_correlations)
     if len(acquisition) < 4:
-        raise RuntimeError(
-            f"Not enough satellites acquired ({len(acquisition)} < 4)"
-        )
+        raise RuntimeError(f"Not enough satellites acquired ({len(acquisition)} < 4)")
 
-    all_ephemerides, day_of_year, alpha, beta = parse_rinex_navigation(
-        rinex_navigation, acquisition.prn, tow
-    )
+    all_ephemerides, day_of_year, alpha, beta = parse_rinex_navigation(rinex_navigation, acquisition.prn, tow)
     if len(all_ephemerides) < 4:
         raise RuntimeError(f"Not enough ephemerides ({len(all_ephemerides)} < 4)")
 

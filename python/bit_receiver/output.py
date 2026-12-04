@@ -17,19 +17,13 @@ def _format_channel_bits(channel: BitChannelResult) -> str:
     lines: list[str] = []
     for second in range(first_second, last_second + 1):
         bits = "".join(
-            str(values[second * 50 + offset])
-            if second * 50 + offset in values
-            else "X"
-            for offset in range(50)
+            str(values[second * 50 + offset]) if second * 50 + offset in values else "X" for offset in range(50)
         )
         lines.append(f"{second % 604800} {bits}")
     return "\n".join(lines) + "\n"
 
 
-def save_navigation_bits(
-    result: BitReceiverResult,
-    output_directory: str | Path,
-) -> list[Path]:
+def save_navigation_bits(result: BitReceiverResult, output_directory: str | Path) -> list[Path]:
     """Write one GPS-bit text file per independently tracked satellite."""
     destination = Path(output_directory)
     destination.mkdir(parents=True, exist_ok=True)

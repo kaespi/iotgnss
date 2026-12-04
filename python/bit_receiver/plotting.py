@@ -8,10 +8,7 @@ from .models import BitReceiverResult
 from .navigation import parity_failed_bits
 
 
-def save_bit_plots(
-    result: BitReceiverResult,
-    output_directory: str | Path,
-) -> list[Path]:
+def save_bit_plots(result: BitReceiverResult, output_directory: str | Path) -> list[Path]:
     """Save prompt I/Q, noise and parity diagnostics for every channel."""
     destination = Path(output_directory)
     destination.mkdir(parents=True, exist_ok=True)
@@ -20,8 +17,7 @@ def save_bit_plots(
         observations = channel.observations
         tow = [observation.tow for observation in observations]
         phase_corrected = np.asarray(
-            [observation.phase_corrected_prompt for observation in observations],
-            dtype=np.complex128,
+            [observation.phase_corrected_prompt for observation in observations], dtype=np.complex128
         )
         figure = make_subplots(
             rows=3,
@@ -37,10 +33,7 @@ def save_bit_plots(
         figure.add_trace(
             go.Scatter(
                 x=tow,
-                y=[
-                    observation.differential_prompt.real
-                    for observation in observations
-                ],
+                y=[observation.differential_prompt.real for observation in observations],
                 mode="lines+markers",
                 name="Differential real",
                 line={"color": "#2ca02c"},
@@ -51,10 +44,7 @@ def save_bit_plots(
         figure.add_trace(
             go.Scatter(
                 x=tow,
-                y=[
-                    observation.differential_prompt.imag
-                    for observation in observations
-                ],
+                y=[observation.differential_prompt.imag for observation in observations],
                 mode="lines+markers",
                 name="Differential imaginary",
                 line={"color": "#9467bd"},
@@ -63,33 +53,18 @@ def save_bit_plots(
             col=1,
         )
         figure.add_trace(
-            go.Scatter(
-                x=tow,
-                y=phase_corrected.real,
-                mode="lines+markers",
-                name="Prompt I",
-                line={"color": "#1f77b4"},
-            ),
+            go.Scatter(x=tow, y=phase_corrected.real, mode="lines+markers", name="Prompt I", line={"color": "#1f77b4"}),
+            row=1,
+            col=1,
+        )
+        figure.add_trace(
+            go.Scatter(x=tow, y=phase_corrected.imag, mode="lines+markers", name="Prompt Q", line={"color": "#ff7f0e"}),
             row=1,
             col=1,
         )
         figure.add_trace(
             go.Scatter(
-                x=tow,
-                y=phase_corrected.imag,
-                mode="lines+markers",
-                name="Prompt Q",
-                line={"color": "#ff7f0e"},
-            ),
-            row=1,
-            col=1,
-        )
-        figure.add_trace(
-            go.Scatter(
-                x=tow,
-                y=[abs(value) for value in phase_corrected],
-                mode="lines+markers",
-                name="Prompt magnitude",
+                x=tow, y=[abs(value) for value in phase_corrected], mode="lines+markers", name="Prompt magnitude"
             ),
             row=3,
             col=1,
@@ -110,14 +85,12 @@ def save_bit_plots(
                 x=[
                     observation.tow
                     for observation in observations
-                    if not observation.bit_valid
-                    or observation.bit_index in parity_failures
+                    if not observation.bit_valid or observation.bit_index in parity_failures
                 ],
                 y=[
                     0.0
                     for observation in observations
-                    if not observation.bit_valid
-                    or observation.bit_index in parity_failures
+                    if not observation.bit_valid or observation.bit_index in parity_failures
                 ],
                 mode="markers",
                 name="Unknown/rejected bit",

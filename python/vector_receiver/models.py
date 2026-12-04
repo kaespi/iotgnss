@@ -66,7 +66,4 @@ class TrackingResult:
 
     @property
     def prns(self) -> NDArray[np.int16]:
-        return np.asarray(
-            [entry.prn for entry in self.initial.ephemerides],
-            dtype=np.int16,
-        )
+        return np.asarray([entry.prn for entry in self.initial.ephemerides], dtype=np.int16)
