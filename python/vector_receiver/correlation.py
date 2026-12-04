@@ -121,18 +121,18 @@ def correlate_tracking_window(
         sample_rate, doppler_preintegration_duration
     )
     if block_samples >= sample_count:
-        raise ValueError("Doppler pre-integration needs at least two blocks")
+        raise ValueError(
+            "Doppler pre-integration duration needs at least two blocks"
+        )
 
     satellite_code = gps_l1_ca(prn)[0]
     replica_code_phase = np.mod(
-        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE,
+        predicted_tow - sample_tow_origin,
         GPS_CA_CODE_PERIOD,
     )
     code_margin = MAXIMUM_TRACKING_TAP
     code_time = (
-        np.arange(sample_count + 2 * code_margin)
-        - code_margin
-        - sample_count // 2
+        np.arange(sample_count + 2 * code_margin) - code_margin
     ) / sample_rate
     extended_code = _code_samples(
         prn,
@@ -144,9 +144,7 @@ def correlate_tracking_window(
         doppler_rate=predicted_doppler_rate,
     ).astype(np.complex64)
 
-    baseband_time = (
-        np.arange(sample_count, dtype=np.float64) - sample_count // 2
-    ) / sample_rate
+    baseband_time = np.arange(sample_count, dtype=np.float64) / sample_rate
     extended_baseband: NDArray[np.complex64] = np.asarray(
         samples,
         dtype=np.complex64,
@@ -225,8 +223,7 @@ def correlate_tracking_window(
     code_phase = np.mod(
         replica_code_phase
         + tap_time * chip_time_scale
-        + 0.5 * tap_time**2 * chip_acceleration_scale
-        - 1.0 / GPS_CA_CHIP_RATE,
+        + 0.5 * tap_time**2 * chip_acceleration_scale,
         GPS_CA_CODE_PERIOD,
     )
     return TrackingMeasurement(

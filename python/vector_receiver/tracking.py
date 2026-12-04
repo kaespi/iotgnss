@@ -119,8 +119,8 @@ def track_vector(
                 progress_callback(elapsed, duration)
 
             desired_sample_time = initial_sample_time + elapsed
-            center_sample = int(round(desired_sample_time * sample_rate))
-            sample_time = center_sample / sample_rate
+            epoch_sample = int(round(desired_sample_time * sample_rate))
+            sample_time = epoch_sample / sample_rate
             tow = initial.tow + sample_time - initial_sample_time
             propagate_ekf(state, tow - previous_tow)
             predictions = [
@@ -171,13 +171,13 @@ def track_vector(
                     sample_rate,
                     intermediate_frequency,
                     ephemeris.prn,
-                    window.center_tow,
+                    window.tow,
                     -GPS_L1_FREQUENCY
                     / SPEED_OF_LIGHT
                     * (
                         prediction.range_rate
                         + prediction.range_acceleration
-                        * (window.center_sample_time - sample_time)
+                        * (window.sample_time - sample_time)
                     ),
                     retain_correlations,
                     sample_tow_origin=sample_tow_origin,

@@ -115,9 +115,8 @@ def test_output_resolves_initial_tow_bit_phase_once(tmp_path: Path) -> None:
     assert line.split(" ", 1)[1].startswith("10001011")
 
 
-def test_bit_center_to_edge_tow_maps_without_rounding_offset() -> None:
-    center_tow = 391_560.05
-    edge_tow = center_tow - 0.01
+def test_bit_edge_tow_maps_without_rounding_offset() -> None:
+    edge_tow = 391_560.04
 
     assert round(edge_tow * 50.0) == 391_560 * 50 + 2
 
@@ -160,11 +159,9 @@ def test_navigation_bit_correlator_retains_prompt_sign(bit: int) -> None:
     sample_tow_origin = 391_558.0
     predicted_tow = sample_tow_origin + 0.01
     sample_count = round(0.02 * sample_rate)
-    relative_time = (
-        np.arange(sample_count, dtype=np.float64) - sample_count // 2
-    ) / sample_rate
+    relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
     replica_phase = np.mod(
-        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE,
+        predicted_tow - sample_tow_origin,
         1023.0 / GPS_CA_CHIP_RATE,
     )
     prompt_code = _code_samples(
@@ -195,10 +192,6 @@ def test_navigation_bit_correlator_retains_prompt_sign(bit: int) -> None:
         predicted_doppler,
         sample_tow_origin,
         0.0,
-        carrier_phase_offset=2.0
-        * np.pi
-        * (predicted_doppler + residual_doppler)
-        * 0.01,
     )
 
     assert correlation.valid
@@ -242,11 +235,9 @@ def test_dll_code_error_advances_toward_late_code_peak() -> None:
     sample_tow_origin = 391_558.0
     predicted_tow = sample_tow_origin + 0.01
     sample_count = round(0.02 * sample_rate)
-    relative_time = (
-        np.arange(sample_count, dtype=np.float64) - sample_count // 2
-    ) / sample_rate
+    relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
     replica_phase = np.mod(
-        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE,
+        predicted_tow - sample_tow_origin,
         1023.0 / GPS_CA_CHIP_RATE,
     )
     delayed_code = _code_samples(
@@ -277,7 +268,6 @@ def test_dll_code_error_advances_toward_late_code_peak() -> None:
         predicted_doppler,
         sample_tow_origin,
         0.0,
-        carrier_phase_offset=2.0 * np.pi * predicted_doppler * 0.01,
     )
 
     assert correlation.code_phase_error == pytest.approx(3.0, abs=0.2)
@@ -308,12 +298,10 @@ def test_costas_pll_pulls_q_channel_down_over_multiple_bits() -> None:
             first_sample
             + np.arange(sample_count, dtype=np.float64)
         ) / sample_rate
-        relative_time = (
-            np.arange(sample_count, dtype=np.float64) - sample_count // 2
-        ) / sample_rate
-        center_tow = (bit_index + 0.5) * 0.02
+        relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
+        edge_tow = bit_index * 0.02
         replica_phase = np.mod(
-            center_tow + 1.0 / GPS_CA_CHIP_RATE,
+            edge_tow,
             1023.0 / GPS_CA_CHIP_RATE,
         )
         code = _code_samples(
@@ -339,7 +327,7 @@ def test_costas_pll_pulls_q_channel_down_over_multiple_bits() -> None:
             sample_rate,
             intermediate_frequency,
             7,
-            center_tow,
+            edge_tow,
             state.carrier_frequency,
             sample_tow_origin,
             first_sample / sample_rate,

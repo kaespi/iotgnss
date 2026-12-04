@@ -239,9 +239,7 @@ def track_navigation_bits(
         )
         first_sample = first_window.first_sample
         sample_count = first_window.sample_count
-        bit_edge_tow = (
-            first_window.center_tow - TRACKING_CORRELATION_DURATION / 2.0
-        )
+        bit_edge_tow = first_window.tow
         bit_detector = _DifferentialBitDetector()
 
         last_bit_index = None
@@ -261,15 +259,12 @@ def track_navigation_bits(
             samples = load_samples_sxnsr_at_sample(
                 filename, first_sample, sample_count
             )
-            center_tow = (
-                bit_edge_tow + TRACKING_CORRELATION_DURATION / 2.0
-            )
             correlation = correlate_navigation_bit(
                 samples,
                 sample_rate,
                 intermediate_frequency,
                 ephemeris.prn,
-                center_tow,
+                bit_edge_tow,
                 tracking_state.carrier_frequency,
                 sample_tow_origin,
                 first_sample / sample_rate,
@@ -305,10 +300,7 @@ def track_navigation_bits(
                     NavigationBitObservation(
                         bit_index=bit_index,
                         tow=bit_edge_tow,
-                        sample_time=(
-                            first_sample + sample_count // 2
-                        )
-                        / sample_rate,
+                        sample_time=first_sample / sample_rate,
                         prompt=prompt,
                         phase_corrected_prompt=complex(prompt),
                         differential_prompt=complex(differential),

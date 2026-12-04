@@ -26,8 +26,8 @@ from .navigation import (
 class TrackingWindow:
     first_sample: int
     sample_count: int
-    center_sample_time: float
-    center_tow: float
+    sample_time: float
+    tow: float
 
 
 def _atmospheric_delay(
@@ -197,18 +197,18 @@ def bit_aligned_tracking_window(
     sample_count = stop_sample - first_sample
     if sample_count < 2:
         raise ValueError("sample rate is too low for 20 ms tracking correlation")
-    center_sample_time = (first_sample + sample_count // 2) / sample_rate
-    center_tow = (
+    sample_time = first_sample / sample_rate
+    tow = (
         prediction.tow
         + _signal_tow_offset(
-            prediction, center_sample_time - desired_sample_time
+            prediction, sample_time - desired_sample_time
         )
     )
     return TrackingWindow(
         first_sample=first_sample,
         sample_count=sample_count,
-        center_sample_time=center_sample_time,
-        center_tow=float(center_tow),
+        sample_time=float(sample_time),
+        tow=float(tow),
     )
 
 
@@ -219,15 +219,15 @@ def project_measurement_to_sample_time(
     sample_time: float,
     doppler_rate: float = 0.0,
 ) -> TrackingMeasurement:
-    center_offset = window.center_sample_time - sample_time
+    interval_offset = window.sample_time - sample_time
     projected_code_phase = np.mod(
         measurement.code_phase
-        - _signal_tow_offset(prediction, center_offset),
+        - _signal_tow_offset(prediction, interval_offset),
         GPS_CA_CODE_PERIOD,
     )
     projected_doppler = (
         measurement.doppler
-        + doppler_rate * (sample_time - window.center_sample_time)
+        + doppler_rate * (sample_time - window.sample_time)
     )
     return replace(
         measurement,

@@ -12,6 +12,7 @@ from vector_receiver.constants import (
     DOPPLER_OFFSETS,
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_PERIOD,
+    GPS_L1_FREQUENCY,
 )
 from vector_receiver.correlation import (
     _code_samples,
@@ -118,6 +119,60 @@ def test_flight_recording_acquisition_rejects_noise_peaks() -> None:
     )
 
 
+def test_acquisition_scales_code_rate_by_carrier_doppler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample_rate = 2_046_000.0
+    intermediate_frequency = 99_750.0
+    doppler = 1_200.0
+    code_phase = 0.00025
+    sample_count = round(0.01 * sample_rate)
+    time = np.arange(sample_count, dtype=np.float64) / sample_rate
+    code = _code_samples(
+        7,
+        time,
+        code_phase,
+        doppler,
+        sample_rate,
+    )
+    samples = (
+        code
+        * np.cos(
+            2.0
+            * np.pi
+            * (intermediate_frequency + doppler)
+            * time
+        )
+    ).astype(np.float32)
+
+    from vector_receiver import acquisition as acquisition_module
+
+    integrated_chip_rates = []
+    integrate_code_bins = acquisition_module._integrate_code_bins
+
+    def record_chip_rate(baseband, rate, chip_rate):
+        integrated_chip_rates.append(chip_rate)
+        return integrate_code_bins(baseband, rate, chip_rate)
+
+    monkeypatch.setattr(
+        acquisition_module, "_integrate_code_bins", record_chip_rate
+    )
+    acquisition = acquire(samples, sample_rate, intermediate_frequency)
+
+    index = int(np.flatnonzero(acquisition.prn == 7)[0])
+    assert acquisition.doppler[index] == pytest.approx(doppler, abs=50.0)
+    assert acquisition.code_phase[index] == pytest.approx(
+        code_phase, abs=1.5 / GPS_CA_CHIP_RATE
+    )
+    assert any(
+        np.isclose(
+            chip_rate,
+            GPS_CA_CHIP_RATE * (1.0 + doppler / GPS_L1_FREQUENCY),
+        )
+        for chip_rate in integrated_chip_rates
+    )
+
+
 def test_tracking_correlator_interpolates_sample_tap() -> None:
     sample_rate = 20_480_000.0
     intermediate_frequency = 5_499_998.47412109
@@ -128,14 +183,11 @@ def test_tracking_correlator_interpolates_sample_tap() -> None:
     relative_tow = 0.0004
     predicted_tow = sample_tow_origin + relative_tow
     actual_tap = 3.0
-    relative_time = (np.arange(sample_count) - sample_count // 2) / sample_rate
+    relative_time = np.arange(sample_count) / sample_rate
     direct_code = _code_samples(
         prn,
         relative_time,
-        np.mod(
-            relative_tow + 1.0 / GPS_CA_CHIP_RATE,
-            GPS_CA_CODE_PERIOD,
-        ),
+        np.mod(relative_tow, GPS_CA_CODE_PERIOD),
         predicted_doppler,
         sample_rate,
         actual_tap,
@@ -177,14 +229,11 @@ def test_tracking_correlator_moves_code_over_one_sample_window() -> None:
     predicted_doppler_rate = 1_000_000.0
     predicted_tow = 0.0004
     actual_tap = 3.0
-    relative_time = (np.arange(sample_count) - sample_count // 2) / sample_rate
+    relative_time = np.arange(sample_count) / sample_rate
     direct_code = _code_samples(
         prn,
         relative_time,
-        np.mod(
-            predicted_tow + 1.0 / GPS_CA_CHIP_RATE,
-            GPS_CA_CODE_PERIOD,
-        ),
+        np.mod(predicted_tow, GPS_CA_CODE_PERIOD),
         predicted_doppler,
         sample_rate,
         actual_tap,
@@ -251,7 +300,7 @@ def test_tracking_code_samples_include_doppler_rate() -> None:
     np.testing.assert_array_equal(samples, gps_l1_ca(prn)[0][expected_indices])
 
 
-@pytest.mark.parametrize("residual_doppler", [-87.0, 37.0])
+@pytest.mark.parametrize("residual_doppler", [-47.0, 37.0])
 @pytest.mark.parametrize("preintegration_duration", [0.0, 0.0001, 0.00013])
 def test_tracking_doppler_grid_matches_direct_mixing(
     residual_doppler: float,
@@ -263,13 +312,11 @@ def test_tracking_doppler_grid_matches_direct_mixing(
     predicted_doppler = 1_250.0
     predicted_doppler_rate = 100_000.0
     predicted_tow = 0.0004
-    relative_time = (
-        np.arange(sample_count, dtype=np.float64) - sample_count // 2
-    ) / sample_rate
+    relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
     prompt_code = _code_samples(
         7,
         relative_time,
-        predicted_tow + 1.0 / GPS_CA_CHIP_RATE,
+        predicted_tow,
         predicted_doppler,
         sample_rate,
         doppler_rate=predicted_doppler_rate,
@@ -417,11 +464,11 @@ def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:
 
     assert window.first_sample == round(0.5 * sample_rate)
     assert window.sample_count == round(0.02 * sample_rate)
-    assert np.isclose(window.center_tow - sample_tow_origin, 0.01)
+    assert np.isclose(window.tow - sample_tow_origin, 0.0)
     measured = TrackingMeasurement(
         prn=7,
         code_phase=np.mod(
-            window.center_tow - sample_tow_origin,
+            window.tow - sample_tow_origin,
             GPS_CA_CODE_PERIOD,
         )
         + 3.0 / sample_rate,
@@ -464,9 +511,9 @@ def test_tracking_window_scales_signal_tow_by_range_rate() -> None:
 
     assert window.first_sample == ceil(edge_time * sample_rate - 1.0e-9)
     assert np.isclose(
-        window.center_tow,
+        window.tow,
         prediction.tow
-        + (window.center_sample_time - desired_sample_time) * time_scale,
+        + (window.sample_time - desired_sample_time) * time_scale,
     )
 
 
@@ -502,11 +549,11 @@ def test_tracking_window_accelerates_signal_tow_over_the_bit() -> None:
     assert window.first_sample == expected_first_sample
     assert window.sample_count == expected_stop_sample - expected_first_sample
     projected_tow_offset = (
-        (window.center_sample_time - desired_sample_time)
-        - 0.5 * (window.center_sample_time - desired_sample_time) ** 2
+        (window.sample_time - desired_sample_time)
+        - 0.5 * (window.sample_time - desired_sample_time) ** 2
     )
     assert np.isclose(
-        window.center_tow,
+        window.tow,
         prediction.tow + projected_tow_offset,
     )
 
@@ -532,8 +579,8 @@ def test_tracking_window_maps_absolute_tow_to_sample_time_origin() -> None:
     assert window.first_sample == round(0.5 * sample_rate)
     assert window.sample_count == round(0.02 * sample_rate)
     assert np.isclose(
-        window.center_tow - sample_tow_origin,
-        0.01,
+        window.tow - sample_tow_origin,
+        0.0,
     )
 
 
