@@ -117,6 +117,82 @@ a time slider, forward/backward scrubbing and animated playback of the
 absolute Doppler/code-tap surface. Each satellite uses the same z limits
 and color range for all epochs.
 
+## Standalone navigation-bit extraction
+
+The snapshot and vector receivers do not perform navigation-bit decoding.
+The separate `bit_receiver` application performs independent, single-signal
+tracking for each satellite acquired by the initial snapshot. Run it from the
+repository root:
+
+```powershell
+python\.venv\Scripts\python.exe python\run_bit_receiver.py `
+  --samples data\long-recording.stream `
+  --duration 60 `
+  --output python\navigation_bits `
+  --plots python\navigation_bit_plots
+```
+
+`--duration` selects the number of seconds processed after the snapshot
+starting point. Acquisition uses 20 ms by default; `--acquisition-duration`
+changes that only when needed. Each channel has its own code/Doppler
+corrections, a second-order Costas PLL for carrier phase/frequency, and a
+second-order DLL for code phase/rate. Satellite prediction is feed-forward
+aiding used once to initialize each channel; it is not called during the
+tracking loop. The Doppler grid assists pull-in, while the PLL and DLL carry
+persistent NCO state and predicted code timing between 20 ms bits. The prompt
+I/Q plot therefore shows the actual NCO-corrected correlator values. No vector
+navigation state or vector tracking loop is shared with this application.
+Bit decisions are differential: each valid prompt is multiplied by the
+conjugate prompt from the previous 20 ms interval. A positive real component
+means no transition and a negative real component means a transition. Only the
+first bit in a contiguous run uses the absolute prompt polarity; the remaining
+bits therefore tolerate residual carrier phase error as long as it changes
+slowly from one interval to the next.
+
+The output directory contains one `prn_XX_navigation_bits.txt` file per
+acquired satellite. Every line starts with the integer GPS TOW second and a
+space, followed by exactly 50 transmitted GPS L1 C/A navigation bits with no
+spaces:
+
+```text
+391558 10001011100010111000101110001011100010111000101110
+```
+
+Partial seconds and measurements that are not reliable enough are padded with
+`X`. Automatic polarity detection uses the GPS `10001011` subframe preamble.
+Complete 30-bit words are checked with the legacy GPS parity equations;
+parity failures are reported in the diagnostics but do not suppress bits.
+Only observations whose `bit_valid` flag is true are exported; `--polarity normal` or
+`--polarity inverted` can be used only when the stream polarity is already
+known. Automatic mode normally needs at least one complete preamble and should
+therefore be run over recordings long enough to contain a subframe boundary.
+If no preamble is available, auto mode still exports the internally consistent
+relative sequence. It may be globally inverted by 180 degrees, which does not
+change coherent integration after navigation-bit wipe-off but means the text
+is not guaranteed to be in the canonical transmitted polarity.
+Signal TOW is initialized from the snapshot solution and propagated
+continuously in exact 20 ms increments. A 1 ms C/A snapshot does not identify
+the navigation-bit/subframe phase, so the first detected preamble resolves that
+initial 20 ms ambiguity once. The PLL/DLL never alter or correct TOW, and no
+per-epoch timing adjustment is applied.
+
+For every satellite, the plot directory receives an interactive HTML file
+showing decision-aligned prompt I/Q, prompt and far-code-tap noise
+magnitudes, and rejected bits. The plot title reports detected carrier
+polarity and the number of passing parity words. `--minimum-cn0` controls the
+per-bit C/N0 acceptance threshold; the default is 20 dB-Hz.
+`--minimum-phase-confidence` controls the minimum `abs(I) / magnitude` for an
+absolute or differential decision and defaults to 0.2. This is intentionally
+lower than a phase-lock test because differential detection needs only a
+stable sign between adjacent prompts. The CLI reports relative versus resolved
+polarity and the number of bits rejected by C/N0 or phase confidence
+separately. With a short recording, padding to 50 symbols per TOW second can
+still account for most `X` values.
+
+The bundled flight recording is only about 0.107 seconds long, so it can test
+the extraction pipeline but is too short for preamble or parity validation.
+Use a longer recording for useful navigation-bit files.
+
 ## Test
 
 ```powershell
