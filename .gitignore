@@ -57,3 +57,5 @@ __pycache__/
 
 # Output files
 *_navigation_bits.txt
+*.csv
+*.geojson
