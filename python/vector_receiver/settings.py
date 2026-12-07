@@ -5,7 +5,12 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from .constants import DOPPLER_OFFSETS, DOPPLER_PREINTEGRATION_DURATION
+from .constants import (
+    DOPPLER_OFFSETS,
+    DOPPLER_PREINTEGRATION_DURATION,
+    TRACKING_CORRELATION_DURATION,
+    correlation_interval_bit_count,
+)
 
 
 def _finite_float(value: float, name: str) -> float:
@@ -47,15 +52,23 @@ class AcquisitionSettings:
 @dataclass(frozen=True, slots=True)
 class CorrelationSettings:
     doppler_preintegration_duration: float = DOPPLER_PREINTEGRATION_DURATION
+    correlation_interval: float = TRACKING_CORRELATION_DURATION
 
     def __post_init__(self) -> None:
         duration = _finite_float(self.doppler_preintegration_duration, "Doppler pre-integration duration")
+        correlation_interval = _finite_float(self.correlation_interval, "correlation interval")
         if duration < 0.0:
             raise ValueError("Doppler pre-integration duration must be finite and non-negative")
+        correlation_interval_bit_count(correlation_interval)
         maximum_duration = 0.5 / float(np.max(np.abs(DOPPLER_OFFSETS)))
         if duration >= maximum_duration:
             raise ValueError("Doppler pre-integration duration must be below the residual-Doppler Nyquist limit")
         object.__setattr__(self, "doppler_preintegration_duration", duration)
+        object.__setattr__(self, "correlation_interval", correlation_interval)
+
+    @property
+    def bit_count(self) -> int:
+        return correlation_interval_bit_count(self.correlation_interval)
 
     def block_sample_count(self, sample_rate: float) -> int:
         sample_rate = _finite_float(sample_rate, "sample rate")
@@ -71,16 +84,25 @@ class CorrelationSettings:
 
 
 def resolve_correlation_settings(
-    settings: CorrelationSettings | None, doppler_preintegration_duration: float | None
+    settings: CorrelationSettings | None,
+    doppler_preintegration_duration: float | None,
+    correlation_interval: float | None = None,
 ) -> CorrelationSettings:
     if settings is not None:
         if doppler_preintegration_duration is not None:
             if float(doppler_preintegration_duration) != settings.doppler_preintegration_duration:
                 raise ValueError("provide either correlation settings or Doppler pre-integration duration")
+        if correlation_interval is not None and float(correlation_interval) != settings.correlation_interval:
+            raise ValueError("provide either correlation settings or correlation interval")
         return settings
-    if doppler_preintegration_duration is None:
-        return CorrelationSettings()
-    return CorrelationSettings(doppler_preintegration_duration)
+    return CorrelationSettings(
+        doppler_preintegration_duration=(
+            DOPPLER_PREINTEGRATION_DURATION
+            if doppler_preintegration_duration is None
+            else doppler_preintegration_duration
+        ),
+        correlation_interval=(TRACKING_CORRELATION_DURATION if correlation_interval is None else correlation_interval),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +111,7 @@ class TrackingSettings:
     retain_correlations: bool = False
     correlation: CorrelationSettings = CorrelationSettings()
     elevation_mask_degrees: float = 5.0
+    navigation_bits_directory: str | Path | None = None
 
     def __post_init__(self) -> None:
         update_interval = _finite_float(self.update_interval, "update interval")
@@ -99,8 +122,20 @@ class TrackingSettings:
             raise ValueError("elevation mask must be between 0 and 90 degrees")
         if not isinstance(self.correlation, CorrelationSettings):
             raise TypeError("correlation must be a CorrelationSettings instance")
+        if update_interval + 1.0e-12 < self.correlation.correlation_interval:
+            raise ValueError("navigation update interval must not be less than the correlation interval")
+        if self.correlation.bit_count > 1 and self.navigation_bits_directory is None:
+            raise ValueError("long tracking correlation requires a navigation bits directory")
+        if self.navigation_bits_directory is not None:
+            if not isinstance(self.navigation_bits_directory, (str, Path)):
+                raise TypeError("navigation bits directory must be a path")
+            object.__setattr__(self, "navigation_bits_directory", Path(self.navigation_bits_directory))
         object.__setattr__(self, "update_interval", update_interval)
         object.__setattr__(self, "elevation_mask_degrees", elevation_mask)
+
+    @property
+    def correlation_interval(self) -> float:
+        return self.correlation.correlation_interval
 
     @property
     def doppler_preintegration_duration(self) -> float:

@@ -1,7 +1,9 @@
 from pathlib import Path
 
 from .models import BitChannelResult, BitReceiverResult
-from .navigation import initial_tow_bit_offset, resolved_bits
+from vector_receiver.constants import TRACKING_CORRELATION_DURATION, signal_tow_bit_index
+
+from .navigation import initial_signal_tow_correction, resolved_bits
 
 
 def _format_channel_bits(channel: BitChannelResult) -> str:
@@ -9,16 +11,19 @@ def _format_channel_bits(channel: BitChannelResult) -> str:
     if not observations:
         return ""
     values = resolved_bits(channel)
-    tow_offset = initial_tow_bit_offset(channel)
-    first_index = observations[0].bit_index + tow_offset
-    last_index = observations[-1].bit_index + tow_offset
-    first_second = first_index // 50
-    last_second = last_index // 50
+    signal_tow_correction = initial_signal_tow_correction(channel)
+    first_signal_tow = observations[0].tow + signal_tow_correction
+    last_signal_tow = observations[-1].tow + signal_tow_correction
+    first_second = int(first_signal_tow // 1.0)
+    last_second = int(last_signal_tow // 1.0)
     lines: list[str] = []
     for second in range(first_second, last_second + 1):
-        bits = "".join(
-            str(values[second * 50 + offset]) if second * 50 + offset in values else "X" for offset in range(50)
-        )
+        symbols: list[str] = []
+        for temporary_bit_offset in range(round(1.0 / TRACKING_CORRELATION_DURATION)):
+            signal_tow = second + temporary_bit_offset * TRACKING_CORRELATION_DURATION
+            temporary_bit_index = signal_tow_bit_index(signal_tow, TRACKING_CORRELATION_DURATION)
+            symbols.append(str(values[temporary_bit_index]) if temporary_bit_index in values else "X")
+        bits = "".join(symbols)
         lines.append(f"{second % 604800} {bits}")
     return "\n".join(lines) + "\n"
 

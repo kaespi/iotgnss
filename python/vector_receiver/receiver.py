@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from .constants import TRACKING_CORRELATION_DURATION
 from .initialization import initialize_snapshot
 from .models import SnapshotSolution, TrackingResult
 from .settings import AcquisitionSettings, CorrelationSettings, ReceiverSettings, TrackingSettings
@@ -96,19 +97,34 @@ class VectorReceiver:
         progress_callback: ProgressCallback | None = None,
         *,
         doppler_preintegration_duration: float | None = None,
+        correlation_interval: float | None = None,
+        navigation_bits_directory: str | Path | None = None,
         settings: TrackingSettings | None = None,
     ) -> TrackingResult:
         if settings is None:
+            correlation_settings = CorrelationSettings(
+                doppler_preintegration_duration=(
+                    CorrelationSettings().doppler_preintegration_duration
+                    if doppler_preintegration_duration is None
+                    else doppler_preintegration_duration
+                ),
+                correlation_interval=(
+                    TRACKING_CORRELATION_DURATION if correlation_interval is None else correlation_interval
+                ),
+            )
             settings = TrackingSettings(
                 update_interval=update_interval,
                 retain_correlations=retain_correlations,
-                correlation=(
-                    CorrelationSettings()
-                    if doppler_preintegration_duration is None
-                    else CorrelationSettings(doppler_preintegration_duration)
-                ),
+                correlation=correlation_settings,
+                navigation_bits_directory=navigation_bits_directory,
             )
-        elif update_interval != 0.1 or retain_correlations or doppler_preintegration_duration is not None:
+        elif (
+            update_interval != 0.1
+            or retain_correlations
+            or doppler_preintegration_duration is not None
+            or correlation_interval is not None
+            or navigation_bits_directory is not None
+        ):
             raise ValueError("provide either tracking settings or individual tracking options")
         return track_vector(
             sample_file,

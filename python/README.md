@@ -81,6 +81,29 @@ python\.venv\Scripts\python.exe python\run_receiver.py `
 Each tracking HTML includes the PRN's C/N0 history over GPS time beneath the
 animated correlation surface.
 
+The coherent interval can be extended to an integer number of 20 ms
+navigation bits. Run `bit_receiver` first, then point the vector receiver at
+its output directory:
+
+```powershell
+python\.venv\Scripts\python.exe python\run_receiver.py `
+  --samples data\sxnsr_20120126-134628_Band0.stream `
+  --duration 0.02 `
+  --tracking-duration 100 `
+  --update-interval 0.1 `
+  --correlation-interval 0.1 `
+  --navigation-bits python\navigation_bits `
+  --tracking-output python\tracking_solutions.csv
+```
+
+`--correlation-interval` accepts values such as `0.02`, `0.04`, or `0.10`
+and rejects intervals that are not exact integer multiples of the GPS 20 ms
+bit period. Long correlation requires `--navigation-bits`; Python callers use
+`correlation_interval` and `navigation_bits_directory` on
+`VectorReceiver.track` or `track_vector`, or place the values in
+`CorrelationSettings` and `TrackingSettings`. The navigation update interval
+must be greater than or equal to the correlation interval.
+
 Snapshot acquisition still determines the initial PVT from the acquired
 satellites. The receiver also retains the ephemerides for every satellite in
 the RINEX navigation file and, at each navigation epoch, predicts and
@@ -90,20 +113,29 @@ to 5 degrees and is configured in Python with
 command-line option. Satellites crossing the mask enter or leave the channel
 set as their predicted elevation changes.
 
-At each navigation epoch, each visible PRN independently uses the 20 ms interval
-which starts on the predicted navigation-bit/code edge at or preceding the
-requested solution time. All code/noise taps correlate that same sample
+At each navigation epoch, each visible PRN independently uses the configured
+interval starting on the predicted navigation-bit/code edge at or preceding
+the requested solution time. All code/noise taps correlate that same sample
 interval; each tap moves the spreading-code replica instead of shifting the
-sample window, so no tap deliberately spans a bit transition.
-The measured code phase is referred to the centre of that aligned interval
-and projected, with Doppler- and LOS-acceleration-adjusted code rate, to the
-requested navigation sample time before the EKF update. Predicted signal TOW
-is mapped to sample time by subtracting the TOW at sample zero. Each tracked PRN uses 21
-sample-spaced code taps and frequency bins around the EKF prediction. Both
-discriminators use five-point quadratic interpolation and a receiver-code
-rate adjusted by the Doppler-to-carrier ratio. The code and carrier phases
-also include their predicted second derivatives, derived from the satellite
-prediction's frequency-independent LOS acceleration.
+sample window. For intervals longer than one bit, the receiver loads the
+pre-detected 0/1 sequence from the matching
+`prn_XX_navigation_bits.txt` file and wipes it before the code and Doppler
+correlations. A tracked PRN is excluded only from the affected navigation
+epoch when a required bit is `X`, absent from the file, or its PRN file is not
+present. No correlation or measurement is produced for that PRN in that epoch;
+it is reconsidered normally in the next epoch.
+
+The measured code phase is projected from the aligned interval start, with
+Doppler- and LOS-acceleration-adjusted code rate, to the requested navigation
+sample time before the EKF update. Predicted signal TOW is mapped to sample
+time by subtracting the TOW at sample zero. Each tracked PRN uses 21
+sample-spaced code taps. The residual Doppler search is bounded by +/-50 Hz,
+with bin spacing `0.2 / correlation_interval` in Hz; a 20 ms interval therefore
+uses 11 bins and 1 s uses 501 bins. Both discriminators use five-point
+quadratic interpolation and a receiver-code rate adjusted by the
+Doppler-to-carrier ratio. The code and carrier phases also include their
+predicted second derivatives, derived from the satellite prediction's
+frequency-independent LOS acceleration.
 
 Tracking uses complex64 sample-domain buffers while retaining float64 time
 and phase calculations. The Doppler search despreads the prompt signal once
@@ -116,7 +148,7 @@ the predicted carrier frequency and Doppler rate. By default, each block spans
 0.1 ms (2048 samples at 20.48 MHz), reducing a 20 ms Doppler search to about
 200 complex samples. A single NumPy reduction sums the blocks without padding;
 any short final block is retained at its own sample-time midpoint. Code/noise
-taps still use every original sample, and the 41-bin Doppler grid is unchanged.
+taps still use every original sample, independent of the Doppler grid density.
 
 `--doppler-preintegration-duration` sets the block duration in seconds, rounded
 to the nearest whole sample (at least one). Use `--no-preintegration` to
@@ -189,6 +221,14 @@ spaces:
 ```text
 391558 10001011100010111000101110001011100010111000101110
 ```
+
+The text files are the complete source of navigation-data wipe-off. Each row
+is keyed by its integer signal TOW second and retains the received character
+sequence. `vector_receiver` selects a sequence by signal TOW directly. It
+converts the TOW to a temporary in-row index only at the point where a
+character is read. No TOW or bit-count metadata is stored separately, and no
+offset is applied to the transmitted bit values. The row length defines its
+bit period, so reading the data is not coupled to an assumed 20 ms period.
 
 Partial seconds and measurements that are not reliable enough are padded with
 `X`. Automatic polarity detection uses the GPS `10001011` subframe preamble.

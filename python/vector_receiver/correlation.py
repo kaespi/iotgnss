@@ -4,13 +4,14 @@ from numpy.typing import NDArray
 from .codes import gps_l1_ca
 from .constants import (
     CODE_TAP_OFFSETS,
-    DOPPLER_OFFSETS,
     GPS_CA_CHIP_RATE,
     GPS_CA_CODE_LENGTH,
     GPS_CA_CODE_PERIOD,
     GPS_L1_FREQUENCY,
     MAXIMUM_TRACKING_TAP,
     NOISE_TAP_OFFSETS,
+    TRACKING_CORRELATION_DURATION,
+    tracking_doppler_offsets,
 )
 from .models import TrackingMeasurement
 from .settings import CorrelationSettings, resolve_correlation_settings
@@ -78,6 +79,31 @@ def _preintegrate_doppler(
     return integrated, midpoints
 
 
+def _wipe_navigation_bits(
+    baseband: NDArray[np.complex64],
+    relative_time: NDArray[np.float64],
+    predicted_tow: float,
+    bit_edge_tow: float,
+    predicted_doppler: float,
+    predicted_doppler_rate: float,
+    navigation_bits: NDArray[np.int8],
+    navigation_bit_period: float = TRACKING_CORRELATION_DURATION,
+) -> None:
+    if not np.isfinite(navigation_bit_period) or navigation_bit_period <= 0.0:
+        raise ValueError("navigation bit period must be finite and positive")
+    bit_phase_rate = 1.0 + predicted_doppler / GPS_L1_FREQUENCY
+    bit_acceleration = predicted_doppler_rate / GPS_L1_FREQUENCY
+    sample_signal_tow = predicted_tow + relative_time * bit_phase_rate + 0.5 * relative_time**2 * bit_acceleration
+    if np.any(np.diff(sample_signal_tow) <= 0.0):
+        raise ValueError("predicted signal TOW does not increase during the tracking correlation")
+
+    transition_signal_tow = bit_edge_tow + np.arange(1, navigation_bits.size, dtype=np.float64) * navigation_bit_period
+    transitions = np.searchsorted(sample_signal_tow, transition_signal_tow, side="left")
+    boundaries = (0, *(int(index) for index in transitions), baseband.size)
+    for index, bit in enumerate(navigation_bits):
+        baseband[boundaries[index] : boundaries[index + 1]] *= 1.0 - 2.0 * int(bit)
+
+
 def correlate_tracking_window(
     samples: NDArray[np.float32],
     sample_rate: float,
@@ -88,18 +114,34 @@ def correlate_tracking_window(
     retain_correlations: bool = False,
     sample_tow_origin: float = 0.0,
     predicted_doppler_rate: float = 0.0,
+    navigation_bits: NDArray[np.int8] | None = None,
+    bit_edge_tow: float | None = None,
+    navigation_bit_period: float = TRACKING_CORRELATION_DURATION,
     *,
     doppler_preintegration_duration: float | None = None,
+    correlation_interval: float | None = None,
     settings: CorrelationSettings | None = None,
 ) -> TrackingMeasurement:
-    """Measure code phase and Doppler over one bit-aligned sample interval."""
+    """Measure code phase and Doppler over one or more bit-aligned intervals."""
     sample_count = samples.size
     if sample_count < 2:
         raise ValueError("tracking correlation needs at least two samples")
-    correlation_settings = resolve_correlation_settings(settings, doppler_preintegration_duration)
+    correlation_settings = resolve_correlation_settings(settings, doppler_preintegration_duration, correlation_interval)
     block_samples = correlation_settings.block_sample_count(sample_rate)
     if block_samples >= sample_count:
         raise ValueError("Doppler pre-integration duration needs at least two blocks")
+    bits: NDArray[np.int8] | None = None
+    if navigation_bits is not None:
+        bits = np.asarray(navigation_bits, dtype=np.int8)
+        expected_signal_tows = correlation_settings.correlation_interval / navigation_bit_period
+        if not np.isclose(expected_signal_tows, round(expected_signal_tows)):
+            raise ValueError("correlation interval must contain a whole number of navigation-bit periods")
+        if bits.ndim != 1 or bits.size != round(expected_signal_tows):
+            raise ValueError("navigation bits must contain one value per correlation interval bit")
+        if np.any((bits != 0) & (bits != 1)):
+            raise ValueError("navigation bits must contain only zero and one")
+    elif correlation_settings.bit_count > 1:
+        raise ValueError("long tracking correlation requires navigation bits")
 
     satellite_code = gps_l1_ca(prn)[0]
     replica_code_phase = np.mod(predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE, GPS_CA_CODE_PERIOD)
@@ -126,6 +168,17 @@ def correlate_tracking_window(
             + 0.5 * baseband_time**2 * predicted_doppler_rate
         )
     ).astype(np.complex64)
+    if bits is not None:
+        _wipe_navigation_bits(
+            extended_baseband,
+            baseband_time,
+            predicted_tow,
+            predicted_tow if bit_edge_tow is None else bit_edge_tow,
+            predicted_doppler,
+            predicted_doppler_rate,
+            bits,
+            navigation_bit_period,
+        )
 
     def tap_code(tap: int) -> NDArray[np.complex64]:
         start = code_margin + tap
@@ -145,21 +198,22 @@ def correlate_tracking_window(
     prompt_data *= prompt_code
     despread, doppler_time = _preintegrate_doppler(prompt_data, baseband_time, block_samples)
     doppler_phase_rate = 1j * 2.0 * np.pi * doppler_time
-    doppler_correlation = np.empty(DOPPLER_OFFSETS.size, dtype=np.float32)
-    mixer = np.exp(float(DOPPLER_OFFSETS[0]) * doppler_phase_rate).astype(np.complex64)
-    mixer_step = np.exp(float(DOPPLER_OFFSETS[1] - DOPPLER_OFFSETS[0]) * doppler_phase_rate).astype(np.complex64)
+    doppler_offsets = tracking_doppler_offsets(correlation_settings.correlation_interval)
+    doppler_correlation = np.empty(doppler_offsets.size, dtype=np.float32)
+    mixer = np.exp(float(doppler_offsets[0]) * doppler_phase_rate).astype(np.complex64)
+    mixer_step = np.exp(float(doppler_offsets[1] - doppler_offsets[0]) * doppler_phase_rate).astype(np.complex64)
     doppler_correlation[0] = abs(np.dot(despread, mixer))
-    for index in range(1, DOPPLER_OFFSETS.size):
+    for index in range(1, doppler_offsets.size):
         mixer *= mixer_step
         doppler_correlation[index] = abs(np.dot(despread, mixer))
 
     post_correlation_sigma = float(np.median(noise_correlation) / np.sqrt(2.0 * np.log(2.0)))
     code_peak, code_location = _interpolate_peak(code_correlation, CODE_TAP_OFFSETS.astype(np.float32))
-    doppler_peak, doppler_location = _interpolate_peak(doppler_correlation, DOPPLER_OFFSETS)
+    doppler_peak, doppler_location = _interpolate_peak(doppler_correlation, doppler_offsets)
     code_ratio = code_peak / post_correlation_sigma if post_correlation_sigma > 0.0 else 0.0
     doppler_ratio = doppler_peak / post_correlation_sigma if post_correlation_sigma > 0.0 else 0.0
     peak_ratio = min(code_ratio, doppler_ratio)
-    threshold = _detection_threshold(CODE_TAP_OFFSETS.size + DOPPLER_OFFSETS.size)
+    threshold = _detection_threshold(CODE_TAP_OFFSETS.size + doppler_offsets.size)
     valid = peak_ratio > threshold
     duration = sample_count / sample_rate
     cn0 = 10.0 * np.log10(peak_ratio**2 / (2.0 * duration)) if peak_ratio > 0.0 else -np.inf
@@ -182,4 +236,5 @@ def correlate_tracking_window(
         valid=bool(valid),
         code_correlation=code_correlation if retain_correlations else None,
         doppler_correlation=doppler_correlation if retain_correlations else None,
+        doppler_offsets=doppler_offsets.copy(),
     )

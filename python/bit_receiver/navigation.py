@@ -1,4 +1,7 @@
 from collections.abc import Iterable
+import numpy as np
+
+from vector_receiver.constants import TRACKING_CORRELATION_DURATION, signal_tow_bit_index
 
 from .models import BitChannelResult, NavigationBitObservation, ParityCheck
 
@@ -137,18 +140,22 @@ def parity_failed_bits(channel: BitChannelResult) -> set[int]:
     return failed
 
 
-def initial_tow_bit_offset(channel: BitChannelResult) -> int:
-    """Resolve the one-time 20 ms C/A navigation-frame ambiguity."""
+def initial_signal_tow_correction(channel: BitChannelResult) -> float:
+    """Resolve the receiver-to-canonical signal-TOW ambiguity."""
     if channel.frame_start_bit_index is None:
-        return 0
-    return -(channel.frame_start_bit_index % GPS_SUBFRAME_BITS)
+        return 0.0
+
+    return -float(channel.frame_start_bit_index % GPS_SUBFRAME_BITS) * TRACKING_CORRELATION_DURATION
 
 
 def resolved_bits(channel: BitChannelResult) -> dict[int, int]:
     inversion = 0 if channel.inversion is None else channel.inversion
-    tow_bit_offset = initial_tow_bit_offset(channel)
+    signal_tow_correction = initial_signal_tow_correction(channel)
     return {
-        observation.bit_index + tow_bit_offset: int(observation.raw_bit) ^ inversion
+        signal_tow_bit_index(observation.tow + signal_tow_correction, TRACKING_CORRELATION_DURATION): int(
+            observation.raw_bit
+        )
+        ^ inversion
         for observation in channel.observations
         if observation.bit_valid and observation.raw_bit is not None
     }

@@ -179,7 +179,8 @@ def track_navigation_bits(
         )
         first_sample = first_window.first_sample
         sample_count = first_window.sample_count
-        bit_edge_tow = first_window.tow
+        sample_tow = first_window.tow
+        bit_edge_tow = first_window.bit_edge_tow if first_window.bit_edge_tow is not None else first_window.tow
         bit_detector = _DifferentialBitDetector()
 
         last_bit_index = None
@@ -187,6 +188,7 @@ def track_navigation_bits(
             if first_sample < start_sample:
                 tracking_state.propagate(sample_count / sample_rate)
                 bit_edge_tow += TRACKING_CORRELATION_DURATION
+                sample_tow += TRACKING_CORRELATION_DURATION
                 next_edge = sample_count / sample_rate / (1.0 + tracking_state.carrier_frequency / GPS_L1_FREQUENCY)
                 first_sample += max(2, round(next_edge * sample_rate))
                 sample_count = max(2, round(next_edge * sample_rate))
@@ -200,7 +202,7 @@ def track_navigation_bits(
                 sample_rate,
                 intermediate_frequency,
                 ephemeris.prn,
-                bit_edge_tow,
+                sample_tow,
                 tracking_state.carrier_frequency,
                 sample_tow_origin,
                 first_sample / sample_rate,
@@ -259,6 +261,7 @@ def track_navigation_bits(
                 ),
             )
             bit_edge_tow += TRACKING_CORRELATION_DURATION
+            sample_tow += TRACKING_CORRELATION_DURATION
             if progress_callback is not None:
                 progress_callback(channel_number, len(observations), len(initial.ephemerides))
         channels.append(decode_channel(ephemeris.prn, tuple(observations), settings.polarity))

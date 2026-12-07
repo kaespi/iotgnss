@@ -52,6 +52,7 @@ class TrackingMeasurement:
     valid: bool
     code_correlation: NDArray[np.float32] | None = None
     doppler_correlation: NDArray[np.float32] | None = None
+    doppler_offsets: NDArray[np.float32] | None = None
 
 
 @dataclass(frozen=True)

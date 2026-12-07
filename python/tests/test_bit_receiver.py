@@ -123,10 +123,7 @@ def test_navigation_bit_correlator_retains_prompt_sign(bit: int) -> None:
     predicted_tow = sample_tow_origin + 0.01
     sample_count = round(0.02 * sample_rate)
     relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
-    replica_phase = np.mod(
-        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE,
-        1023.0 / GPS_CA_CHIP_RATE,
-    )
+    replica_phase = np.mod(predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE, 1023.0 / GPS_CA_CHIP_RATE)
     prompt_code = _code_samples(
         gps_l1_ca(7)[0], relative_time, replica_phase, predicted_doppler + residual_doppler, sample_rate
     )
@@ -175,10 +172,7 @@ def test_dll_code_error_advances_toward_late_code_peak() -> None:
     predicted_tow = sample_tow_origin + 0.01
     sample_count = round(0.02 * sample_rate)
     relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
-    replica_phase = np.mod(
-        predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE,
-        1023.0 / GPS_CA_CHIP_RATE,
-    )
+    replica_phase = np.mod(predicted_tow - sample_tow_origin + 1.0 / GPS_CA_CHIP_RATE, 1023.0 / GPS_CA_CHIP_RATE)
     delayed_code = _code_samples(
         gps_l1_ca(7)[0], relative_time, replica_phase, predicted_doppler, sample_rate, tap_samples=3.0
     )
@@ -213,10 +207,7 @@ def test_costas_pll_pulls_q_channel_down_over_multiple_bits() -> None:
         sample_time = (first_sample + np.arange(sample_count, dtype=np.float64)) / sample_rate
         relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
         edge_tow = bit_index * 0.02
-        replica_phase = np.mod(
-            edge_tow + 1.0 / GPS_CA_CHIP_RATE,
-            1023.0 / GPS_CA_CHIP_RATE,
-        )
+        replica_phase = np.mod(edge_tow + 1.0 / GPS_CA_CHIP_RATE, 1023.0 / GPS_CA_CHIP_RATE)
         code = _code_samples(gps_l1_ca(7)[0], relative_time, replica_phase, true_doppler, sample_rate)
         samples = (
             (-1 if bit_index % 2 else 1)
@@ -291,6 +282,7 @@ def test_bit_file_uses_exact_seconds_with_50_symbols_and_unknowns(tmp_path: Path
     )
 
     output = save_navigation_bits(result, tmp_path)
+    assert not (tmp_path / "navigation_bits.json").exists()
     line = output[0].read_text(encoding="ascii").strip()
 
     assert output[0].name == "prn_04_navigation_bits.txt"

@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from .acquisition import Acquisition
-from .constants import CODE_TAP_OFFSETS, DOPPLER_OFFSETS
+from .constants import CODE_TAP_OFFSETS
 from .models import TrackingEpoch, TrackingMeasurement, TrackingResult
 
 
@@ -112,7 +112,7 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
         z_max = float(max(np.max(surface) for surface in surfaces))
 
         frames: list[go.Frame] = []
-        for (epoch_index, _, _), surface in zip(channel_epochs, surfaces):
+        for (epoch_index, _, measurement), surface in zip(channel_epochs, surfaces):
             frames.append(
                 go.Frame(
                     name=str(epoch_index),
@@ -120,7 +120,11 @@ def save_tracking_plots(tracking: TrackingResult, output_directory: str | Path) 
                     data=[
                         go.Surface(
                             x=CODE_TAP_OFFSETS,
-                            y=DOPPLER_OFFSETS,
+                            y=(
+                                measurement.doppler_offsets
+                                if measurement.doppler_offsets is not None
+                                else np.linspace(-50.0, 50.0, surface.shape[0], dtype=np.float32)
+                            ),
                             z=surface,
                             cmin=z_min,
                             cmax=z_max,

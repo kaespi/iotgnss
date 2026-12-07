@@ -5,12 +5,18 @@ from types import SimpleNamespace
 from typing import cast
 
 import numpy as np
+from numpy.typing import NDArray
 import pytest
 
 from vector_receiver.acquisition import acquire
 from vector_receiver.codes import gps_l1_ca
-from vector_receiver.constants import DOPPLER_OFFSETS, GPS_CA_CHIP_RATE, GPS_CA_CODE_PERIOD, GPS_L1_FREQUENCY
-from vector_receiver.correlation import _code_samples, _preintegrate_doppler, correlate_tracking_window
+from vector_receiver.constants import GPS_CA_CHIP_RATE, GPS_CA_CODE_PERIOD, GPS_L1_FREQUENCY, tracking_doppler_offsets
+from vector_receiver.correlation import (
+    _code_samples,
+    _preintegrate_doppler,
+    _wipe_navigation_bits,
+    correlate_tracking_window,
+)
 from vector_receiver.cli import _create_parser
 from vector_receiver.initialization import initialize_snapshot
 from vector_receiver.io import load_samples_sxnsr
@@ -23,6 +29,7 @@ from vector_receiver.models import (
     TrackingResult,
 )
 from vector_receiver.navigation import SPEED_OF_LIGHT, parse_rinex_navigation
+from vector_receiver.navigation_bits import NavigationBitChannel, load_navigation_bits, navigation_bits_for_signal_tow
 from vector_receiver.output import save_tracking_geojson
 from vector_receiver.plotting import save_acquisition_plots, save_tracking_plots
 from vector_receiver.prediction import (
@@ -57,7 +64,20 @@ def test_settings_validate_and_freeze_configuration() -> None:
         TrackingSettings(elevation_mask_degrees=91.0)
     with pytest.raises(ValueError, match="Doppler pre-integration duration"):
         CorrelationSettings(doppler_preintegration_duration=0.01)
+    with pytest.raises(ValueError, match="integer multiple"):
+        CorrelationSettings(correlation_interval=0.03)
     assert TrackingSettings().elevation_mask_degrees == 5.0
+
+
+def test_tracking_settings_require_navigation_epoch_to_cover_correlation(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="update interval"):
+        TrackingSettings(
+            update_interval=0.02,
+            correlation=CorrelationSettings(correlation_interval=0.04),
+            navigation_bits_directory=tmp_path,
+        )
+    with pytest.raises(ValueError, match="navigation bits directory"):
+        TrackingSettings(update_interval=0.04, correlation=CorrelationSettings(correlation_interval=0.04))
 
 
 def test_vector_receiver_accepts_focused_settings() -> None:
@@ -216,6 +236,74 @@ def test_tracking_includes_visible_non_acquired_ephemerides(tmp_path: Path, monk
 
     assert {measurement.prn for measurement in result.epochs[0].measurements} == {1, 2}
     assert {measurement.prn for measurement in masked_result.epochs[0].measurements} == {1}
+
+
+def test_tracking_skips_missing_navigation_bits_for_only_one_epoch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample_file = tmp_path / "samples.stream"
+    sample_file.write_bytes(b"\x00\x00\x00")
+    bit_directory = tmp_path / "bits"
+    bit_directory.mkdir()
+    (bit_directory / "prn_01_navigation_bits.txt").write_text("0 01X101" + "0" * 44 + "\n", encoding="ascii")
+    ephemeris = SimpleNamespace(prn=1)
+    initial = cast(
+        SnapshotSolution,
+        SimpleNamespace(
+            tow=0.0,
+            position=np.zeros(3, dtype=np.float64),
+            velocity=np.zeros(3, dtype=np.float64),
+            clock_bias=0.0,
+            clock_drift=0.0,
+            tracking_ephemerides=[ephemeris],
+            alpha=np.zeros(4),
+            beta=np.zeros(4),
+            day_of_year=1,
+        ),
+    )
+    captured_bits: list[NDArray[np.int8]] = []
+
+    monkeypatch.setattr(
+        "vector_receiver.tracking.predict_satellite",
+        lambda *_args: SatellitePrediction(
+            tow=0.0, range_rate=0.0, unit_los=np.array([1.0, 0.0, 0.0]), elevation=np.pi / 4.0
+        ),
+    )
+    monkeypatch.setattr(
+        "vector_receiver.tracking.bit_aligned_tracking_window",
+        lambda desired_sample_time, *_args, **_kwargs: TrackingWindow(
+            round(desired_sample_time * 100.0), 4, desired_sample_time, desired_sample_time
+        ),
+    )
+    monkeypatch.setattr(
+        "vector_receiver.tracking.load_samples_sxnsr_at_sample",
+        lambda _filename, _start, count: np.zeros(count, dtype=np.float32),
+    )
+
+    def correlate(_samples, _sample_rate, _frequency, prn, *_args, **kwargs):
+        captured_bits.append(kwargs["navigation_bits"])
+        return TrackingMeasurement(prn, 0.0, 0.0, 40.0, 20.0, True)
+
+    monkeypatch.setattr("vector_receiver.tracking.correlate_tracking_window", correlate)
+    result = track_vector(
+        sample_file,
+        100.0,
+        0.0,
+        initial,
+        0.0,
+        0.08,
+        settings=TrackingSettings(
+            update_interval=0.04,
+            correlation=CorrelationSettings(doppler_preintegration_duration=0.0, correlation_interval=0.04),
+            navigation_bits_directory=bit_directory,
+        ),
+    )
+
+    assert len(result.epochs) == 2
+    assert result.epochs[0].measurements == ()
+    assert [measurement.prn for measurement in result.epochs[1].measurements] == [1]
+    assert len(captured_bits) == 1
+    np.testing.assert_array_equal(captured_bits[0], [0, 1])
 
 
 def test_ekf_weights_measurements_by_cn0() -> None:
@@ -418,6 +506,7 @@ def test_tracking_doppler_grid_matches_direct_mixing(residual_doppler: float, pr
         predicted_doppler_rate=predicted_doppler_rate,
         settings=CorrelationSettings(preintegration_duration),
     )
+    doppler_offsets = tracking_doppler_offsets(0.02)
 
     baseband = samples.astype(np.complex64)
     baseband *= np.exp(1j * predicted_phase).astype(np.complex64)
@@ -429,7 +518,7 @@ def test_tracking_doppler_grid_matches_direct_mixing(residual_doppler: float, pr
                     prompt_code,
                 )
             )
-            for offset in DOPPLER_OFFSETS
+            for offset in doppler_offsets
         ],
         dtype=np.float32,
     )
@@ -511,6 +600,13 @@ def test_cli_can_explicitly_disable_preintegration() -> None:
     assert not any(action.dest == "elevation_mask_degrees" for action in parser._actions)
 
 
+def test_cli_exposes_long_correlation_inputs() -> None:
+    args = _create_parser().parse_args(["--correlation-interval", "0.06", "--navigation-bits", "navigation_bits"])
+
+    assert args.correlation_interval == 0.06
+    assert args.navigation_bits == Path("navigation_bits")
+
+
 def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:
     sample_rate = 20_480_000.0
     desired_sample_time = 0.5137
@@ -521,9 +617,10 @@ def test_tracking_window_uses_tow_bit_edge_and_projects_code_phase() -> None:
 
     window = bit_aligned_tracking_window(desired_sample_time, prediction, sample_rate, sample_tow_origin)
 
-    assert window.first_sample == round(0.5 * sample_rate)
-    assert window.sample_count == round(0.02 * sample_rate)
-    assert np.isclose(window.tow - sample_tow_origin, 0.0)
+    edge_tow = np.floor(prediction.tow / 0.02) * 0.02
+    assert window.tow >= edge_tow
+    assert window.tow - edge_tow < 2.0 / sample_rate
+    assert np.isclose(window.bit_edge_tow, edge_tow)
     measured = TrackingMeasurement(
         prn=7,
         code_phase=np.mod(window.tow - sample_tow_origin, GPS_CA_CODE_PERIOD) + 3.0 / sample_rate,
@@ -570,6 +667,123 @@ def test_tracking_window_accelerates_signal_tow_over_the_bit() -> None:
         window.sample_time - desired_sample_time
     ) ** 2
     assert np.isclose(window.tow, prediction.tow + projected_tow_offset)
+
+
+def test_tracking_window_spans_multiple_bits_from_one_aligned_edge() -> None:
+    sample_rate = 20_480_000.0
+    desired_sample_time = 0.5137
+    sample_tow_origin = 391_558.0
+    prediction = SatellitePrediction(
+        tow=sample_tow_origin + 0.0137, range_rate=0.0, unit_los=np.zeros(3), elevation=np.pi / 4.0
+    )
+
+    window = bit_aligned_tracking_window(
+        desired_sample_time, prediction, sample_rate, sample_tow_origin, correlation_interval=0.06
+    )
+
+    assert window.first_sample == round(0.5 * sample_rate)
+    assert window.sample_count == round(0.06 * sample_rate)
+    assert np.isclose(window.tow - sample_tow_origin, 0.0)
+    assert np.isclose(window.bit_edge_tow, sample_tow_origin)
+
+
+def test_tracking_window_preserves_exact_bit_edge_separately_from_sample_tow() -> None:
+    sample_rate = 20_480_000.0
+    desired_sample_time = 0.5137
+    prediction = SatellitePrediction(tow=0.0137, range_rate=600.0, unit_los=np.zeros(3), elevation=np.pi / 4.0)
+
+    window = bit_aligned_tracking_window(desired_sample_time, prediction, sample_rate, correlation_interval=0.06)
+
+    assert window.bit_edge_tow == pytest.approx(0.0)
+    assert window.tow > window.bit_edge_tow
+
+
+def test_navigation_bit_files_supply_week_wrapped_window_bits(tmp_path: Path) -> None:
+    final_second = 604799
+    final_bits = "01" * 25
+    (tmp_path / "prn_04_navigation_bits.txt").write_text(
+        f"{final_second} {final_bits}\n0 10" + "0" * 48 + "\n", encoding="ascii"
+    )
+
+    channels = load_navigation_bits(tmp_path)
+    window_bits = navigation_bits_for_signal_tow(channels[4], 604800.0 - 0.04, 0.06)
+
+    np.testing.assert_array_equal(window_bits, [0, 1, 1])
+
+
+def test_navigation_bit_lookup_reports_incomplete_window() -> None:
+    channel = NavigationBitChannel({0: (0, 0, None, 1)})
+    assert navigation_bits_for_signal_tow(channel, 0.0, 0.75) is None
+    assert navigation_bits_for_signal_tow(None, 0.0, 0.06) is None
+
+
+def test_navigation_bit_lookup_uses_row_defined_bit_period() -> None:
+    channel = NavigationBitChannel({0: (0, 1, 0, 1)})
+
+    np.testing.assert_array_equal(navigation_bits_for_signal_tow(channel, 0.25, 0.5), [1, 0])
+    np.testing.assert_array_equal(navigation_bits_for_signal_tow(channel, 0.249999, 0.25), [0])
+
+
+def test_long_tracking_correlation_wipes_navigation_data_bits() -> None:
+    sample_rate = 2_046_000.0
+    correlation_interval = 0.04
+    sample_count = round(sample_rate * correlation_interval)
+    intermediate_frequency = 99_750.0
+    predicted_doppler = 1_250.0
+    residual_doppler = 17.25
+    predicted_tow = 0.02
+    prn = 7
+    relative_time = np.arange(sample_count, dtype=np.float64) / sample_rate
+    code = _code_samples(prn, relative_time, predicted_tow + 1.0 / GPS_CA_CHIP_RATE, predicted_doppler, sample_rate)
+    bit_boundaries = np.repeat([1.0, -1.0], sample_count // 2)
+    samples = (
+        code
+        * bit_boundaries
+        * np.cos(2.0 * np.pi * ((intermediate_frequency + predicted_doppler + residual_doppler) * relative_time))
+    ).astype(np.float32)
+
+    settings = CorrelationSettings(doppler_preintegration_duration=0.0, correlation_interval=correlation_interval)
+    with pytest.raises(ValueError, match="requires navigation bits"):
+        correlate_tracking_window(
+            samples, sample_rate, intermediate_frequency, prn, predicted_tow, predicted_doppler, settings=settings
+        )
+
+    measurement = correlate_tracking_window(
+        samples,
+        sample_rate,
+        intermediate_frequency,
+        prn,
+        predicted_tow,
+        predicted_doppler,
+        retain_correlations=True,
+        navigation_bits=np.array([0, 1], dtype=np.int8),
+        settings=settings,
+    )
+
+    assert measurement.valid
+    assert measurement.doppler_offsets is not None
+    np.testing.assert_allclose(measurement.doppler_offsets, np.arange(-50.0, 50.1, 5.0))
+    assert measurement.doppler == pytest.approx(predicted_doppler + residual_doppler, abs=0.25)
+    assert measurement.doppler_correlation is not None
+    normalized = measurement.doppler_correlation / np.max(measurement.doppler_correlation)
+    outside_main_lobe = (measurement.doppler_offsets < residual_doppler - 25.0) | (
+        measurement.doppler_offsets > residual_doppler + 25.0
+    )
+    assert np.max(normalized[outside_main_lobe]) < 0.25
+
+
+def test_navigation_bit_wipe_accounts_for_fractional_sample_after_edge() -> None:
+    sample_rate = 20_480_000.0
+    edge_tow = 391_558.02
+    fractional_samples = 0.6
+    predicted_tow = edge_tow + fractional_samples / sample_rate
+    relative_time = np.arange(round(0.04 * sample_rate), dtype=np.float64) / sample_rate
+    baseband = np.ones(relative_time.size, dtype=np.complex64)
+
+    _wipe_navigation_bits(baseband, relative_time, predicted_tow, edge_tow, 0.0, 0.0, np.array([0, 1], dtype=np.int8))
+
+    transitions = np.flatnonzero(baseband[1:] != baseband[:-1]) + 1
+    np.testing.assert_array_equal(transitions, [np.ceil(0.02 * sample_rate - fractional_samples)])
 
 
 def test_tracking_window_maps_absolute_tow_to_sample_time_origin() -> None:

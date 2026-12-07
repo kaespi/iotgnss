@@ -38,6 +38,18 @@ def _create_parser() -> argparse.ArgumentParser:
         "--update-interval", type=float, default=0.1, help="navigation update interval in seconds (default: 0.1)"
     )
     parser.add_argument(
+        "--correlation-interval",
+        type=float,
+        default=TRACKING_CORRELATION_DURATION,
+        help="bit-aligned correlation interval in integer multiples of 20 ms (default: 0.02)",
+    )
+    parser.add_argument(
+        "--navigation-bits",
+        type=Path,
+        metavar="DIRECTORY",
+        help="directory containing bit_receiver prn_XX_navigation_bits.txt files for long correlation",
+    )
+    parser.add_argument(
         "--doppler-preintegration-duration",
         type=float,
         default=DOPPLER_PREINTEGRATION_DURATION,
@@ -119,7 +131,10 @@ def main() -> None:
         settings=TrackingSettings(
             update_interval=args.update_interval,
             retain_correlations=args.plot_tracking is not None,
-            correlation=CorrelationSettings(0.0 if args.no_preintegration else args.doppler_preintegration_duration),
+            correlation=CorrelationSettings(
+                0.0 if args.no_preintegration else args.doppler_preintegration_duration, args.correlation_interval
+            ),
+            navigation_bits_directory=args.navigation_bits,
         ),
     )
     if not tracking.epochs:

@@ -4,7 +4,7 @@ from math import ceil
 import numpy as np
 from numpy.typing import NDArray
 
-from .constants import GPS_CA_CODE_PERIOD, TRACKING_CORRELATION_DURATION
+from .constants import GPS_CA_CODE_PERIOD, TRACKING_CORRELATION_DURATION, correlation_interval_bit_count
 from .models import SatellitePrediction, TrackingMeasurement
 from .navigation import (
     SPEED_OF_LIGHT,
@@ -25,6 +25,7 @@ class TrackingWindow:
     sample_count: int
     sample_time: float
     tow: float
+    bit_edge_tow: float | None = None
 
 
 def _atmospheric_delay(
@@ -133,23 +134,31 @@ def _sample_offset_for_signal_tow(prediction: SatellitePrediction, signal_tow_of
 
 
 def bit_aligned_tracking_window(
-    desired_sample_time: float, prediction: SatellitePrediction, sample_rate: float, sample_tow_origin: float = 0.0
+    desired_sample_time: float,
+    prediction: SatellitePrediction,
+    sample_rate: float,
+    sample_tow_origin: float = 0.0,
+    correlation_interval: float = TRACKING_CORRELATION_DURATION,
 ) -> TrackingWindow:
+    correlation_interval_bit_count(correlation_interval)
     sample_tow = prediction.tow - sample_tow_origin
     bit_phase = np.mod(sample_tow, TRACKING_CORRELATION_DURATION)
     edge_time = desired_sample_time + _sample_offset_for_signal_tow(prediction, -bit_phase)
-    next_edge_time = desired_sample_time + _sample_offset_for_signal_tow(
-        prediction, TRACKING_CORRELATION_DURATION - bit_phase
-    )
+    bit_edge_tow = prediction.tow - bit_phase
+    next_edge_time = desired_sample_time + _sample_offset_for_signal_tow(prediction, correlation_interval - bit_phase)
     first_sample = ceil(edge_time * sample_rate - 1.0e-9)
     stop_sample = ceil(next_edge_time * sample_rate - 1.0e-9)
     sample_count = stop_sample - first_sample
     if sample_count < 2:
-        raise ValueError("sample rate is too low for 20 ms tracking correlation")
+        raise ValueError("sample rate is too low for the requested tracking correlation interval")
     sample_time = first_sample / sample_rate
     tow = prediction.tow + _signal_tow_offset(prediction, sample_time - desired_sample_time)
     return TrackingWindow(
-        first_sample=first_sample, sample_count=sample_count, sample_time=float(sample_time), tow=float(tow)
+        first_sample=first_sample,
+        sample_count=sample_count,
+        sample_time=float(sample_time),
+        tow=float(tow),
+        bit_edge_tow=float(bit_edge_tow),
     )
 
 
